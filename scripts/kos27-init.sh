@@ -7,6 +7,8 @@ mkdir -p "${XDG_RUNTIME_DIR}"
 chmod 700 "${XDG_RUNTIME_DIR}"
 
 dmesg -n 1 2>/dev/null || true
+# Auto-expand KOS27 partition to full disk size (up to 500 GB / 2 TB!)
+/usr/local/bin/kos27-autoresize.sh >/dev/null 2>&1 || true
 setterm -cursor off -blank 0 -powerdown 0 </dev/tty1 >/dev/tty1 2>/dev/null || true
 printf '\033[?25l\033[2J\033[H' >/dev/tty1 2>/dev/null || true
 

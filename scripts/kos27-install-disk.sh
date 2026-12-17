@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+# Installs KOS27 from USB directly onto an internal HDD/SSD (up to 500 GB / 2 TB!) using ALL disk space!
+set -euo pipefail
+CMD="${1:-list}"
+ROOT_DEV=$(findmnt -n -o SOURCE / 2>/dev/null || true)
+ROOT_PK=$(lsblk -no PKNAME "${ROOT_DEV}" 2>/dev/null | head -n 1 || true)
+
+if [ "${CMD}" = "list" ]; then
+    lsblk -d -b -n -o NAME,TYPE,SIZE,MODEL 2>/dev/null | while read -r name type size model; do
+        [ "${type}" = "disk" ] || continue
+        [ "${name}" = "${ROOT_PK}" ] && continue
+        case "${name}" in loop*|sr*|zram*|ram*) continue ;; esac
+        size_mb=$((size / 1048576))
+        [ "${size_mb}" -lt 4000 ] && continue
+        echo "/dev/${name}|${size_mb}|${model:-SATA/NVMe Disk}"
+    done
+    exit 0
+fi
+
+if [ "${CMD}" = "install" ] && [ -n "${2:-}" ]; then
+    TARGET="$2"
+    [ -b "${TARGET}" ] || { echo "Диск не найден"; exit 1; }
+    [ "${TARGET}" = "/dev/${ROOT_PK}" ] && { echo "Нельзя ставить поверх текущей флешки"; exit 1; }
+
+    # Unmount any mounted partitions on target disk
+    for p in $(lsblk -ln -o NAME "${TARGET}" | tail -n +2); do
+        umount -lf "/dev/${p}" 2>/dev/null || true
+    done
+
+    # Create clean MBR (supports up to 2 TB, ideal for 500 GB HDD/SSD + Legacy/UEFI on HP ProBook 420 G2!)
+    parted -s "${TARGET}" mklabel msdos
+    parted -s "${TARGET}" mkpart primary fat32 2MiB 128MiB
+    parted -s "${TARGET}" set 1 boot on
+    parted -s "${TARGET}" mkpart primary ext4 128MiB 100%
+    partprobe "${TARGET}" || true
+    sleep 1
+
+    case "${TARGET}" in
+      /dev/nvme*|/dev/mmcblk*) P1="${TARGET}p1"; P2="${TARGET}p2" ;;
+      *) P1="${TARGET}1"; P2="${TARGET}2" ;;
+    esac
+
+    mkfs.vfat -F 32 -n "KOS27_EFI" "${P1}" >/dev/null
+    mkfs.ext4 -q -F -m 1 -L "KOS27_ROOT" "${P2}"
+
+    IMNT="/mnt/kos27_install_target"
+    mkdir -p "${IMNT}"
+    mount "${P2}" "${IMNT}"
+    mkdir -p "${IMNT}/boot/efi"
+    mount "${P1}" "${IMNT}/boot/efi"
+
+    # Copy entire running KOS27 root cleanly onto the 500 GB HDD/SSD
+    rsync -aAX --exclude='/dev/*' --exclude='/proc/*' --exclude='/sys/*' --exclude='/tmp/*' \
+          --exclude='/run/*' --exclude='/mnt/*' --exclude='/media/*' --exclude='/lost+found' \
+          / "${IMNT}/"
+
+    mkdir -p "${IMNT}/dev" "${IMNT}/proc" "${IMNT}/sys" "${IMNT}/tmp" "${IMNT}/run" "${IMNT}/mnt" "${IMNT}/media"
+    chmod 1777 "${IMNT}/tmp"
+
+    ROOT_UUID=$(blkid -s UUID -o value "${P2}")
+    EFI_UUID=$(blkid -s UUID -o value "${P1}")
+    cat > "${IMNT}/etc/fstab" << EOF
+UUID=${ROOT_UUID} / ext4 errors=remount-ro 0 1
+UUID=${EFI_UUID} /boot/efi vfat umask=0077 0 2
+EOF
+
+    VMLINUZ=$(basename "$(ls "${IMNT}"/boot/vmlinuz-* | head -n 1)")
+    INITRD=$(basename "$(ls "${IMNT}"/boot/initrd.img-* | head -n 1)")
+    mkdir -p "${IMNT}/boot/grub"
+    cat > "${IMNT}/boot/grub/grub.cfg" << EOF
+set timeout=0
+set default=0
+insmod all_video
+insmod gfxterm
+set gfxmode=auto
+set gfxpayload=keep
+menuentry "KOS27" {
+    search --no-floppy --fs-uuid --set=root ${ROOT_UUID}
+    linux /boot/${VMLINUZ} root=UUID=${ROOT_UUID} ro quiet loglevel=0 rd.udev.log_level=0 udev.log_priority=0 logo.nologo vt.global_cursor_default=0 consoleblank=0 systemd.show_status=false fbcon=nodefer
+    initrd /boot/${INITRD}
+}
+EOF
+
+    grub-install --target=i386-pc --boot-directory="${IMNT}/boot" --recheck --force "${TARGET}" >/dev/null 2>&1
+    grub-install --target=x86_64-efi --boot-directory="${IMNT}/boot" --efi-directory="${IMNT}/boot/efi" --bootloader-id=KOS27 --removable --no-nvram >/dev/null 2>&1
+
+    sync
+    umount -lf "${IMNT}/boot/efi" "${IMNT}" 2>/dev/null || true
+    echo "OK"
+    exit 0
+fi

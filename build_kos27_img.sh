@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-IMG_NAME="kos27-v15-probook-ru.img"
-IMG_SIZE_MB=3300
+IMG_NAME="kos27-v16-probook-ru.img"
+IMG_SIZE_MB=3500
 MNT="/mnt/kos27_build"
 APT_CACHE="/tmp/kos27_apt_cache"
 SING_VER="1.10.7"
@@ -17,7 +17,7 @@ export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 apt-get install -y -qq debootstrap parted dosfstools e2fsprogs grub2-common grub-pc-bin grub-efi-amd64-bin curl tar
 
-echo "=== [2/7] Создание образа (${IMG_SIZE_MB} МБ) ==="
+echo "=== [2/7] Создание базового образа (${IMG_SIZE_MB} МБ, авто-расширение до 500 ГБ / 2 ТБ!) ==="
 rm -f "${IMG_NAME}"
 truncate -s "${IMG_SIZE_MB}M" "${IMG_NAME}"
 parted -s "${IMG_NAME}" mklabel msdos
@@ -41,7 +41,7 @@ mount "${LOOP}p2" "${MNT}"
 mkdir -p "${MNT}/boot/efi"
 mount "${LOOP}p1" "${MNT}/boot/efi"
 
-echo "=== [3/7] Базовая система + Wi-Fi + Bluetooth + Chromium + Веб-камера/Микрофон ==="
+echo "=== [3/7] Базовая система + 500 ГБ HDD/SSD (growpart/NTFS/exFAT) + Chromium + Bluetooth + mpv ==="
 debootstrap --arch=amd64 --variant=minbase \
     --components=main,contrib,non-free,non-free-firmware \
     bookworm "${MNT}" http://deb.debian.org/debian
@@ -63,12 +63,14 @@ export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 apt-get install -y -qq --no-install-recommends \
     linux-image-amd64 systemd-sysv dbus udev \
+    cloud-guest-utils parted dosfstools e2fsprogs ntfs-3g exfatprogs rsync \
+    grub2-common grub-pc-bin grub-efi-amd64-bin \
     network-manager wpasupplicant wireless-tools rfkill pciutils iproute2 \
     bluez pulseaudio pulseaudio-module-bluetooth pulseaudio-utils alsa-utils \
     firmware-iwlwifi firmware-realtek firmware-brcm80211 firmware-atheros \
     xserver-xorg-core xserver-xorg-input-libinput xserver-xorg-video-fbdev \
     xinit openbox x11-xkb-utils x11-xserver-utils fonts-dejavu-core \
-    chromium chromium-l10n \
+    chromium chromium-l10n mpv \
     v4l-utils python3-minimal curl ca-certificates gcc libc6-dev kbd
 rm -rf /var/lib/apt/lists/*
 CHROOT_EOF
@@ -80,16 +82,19 @@ cp "/tmp/sing-box-${SING_VER}-linux-amd64/sing-box" "${MNT}/usr/local/bin/sing-b
 chmod +x "${MNT}/usr/local/bin/sing-box"
 rm -rf /tmp/sing-box.tar.gz "/tmp/sing-box-${SING_VER}-linux-amd64"
 
-echo "=== [5/7] Сборка оболочки KOS27 v15.0 (точный дизайн KOS27 сохранён!) ==="
-mkdir -p "${MNT}/usr/share/kos27/sounds" "${MNT}/var/lib/kos27/drive_c" "${MNT}/tmp/kos_src"
-cp src/kos27_shell.c src/kos27_assets.h src/kos27_vpn.h src/kos27_media.h src/kos27_ppt.h src/kos27_bt.h "${MNT}/tmp/kos_src/"
+echo "=== [5/7] Сборка оболочки KOS27 v16.0 (Daily Driver Edition) ==="
+mkdir -p "${MNT}/usr/share/kos27/sounds" "${MNT}/var/lib/kos27/drive_c/Zagruzki" "${MNT}/tmp/kos_src"
+cp src/*.c src/*.h "${MNT}/tmp/kos_src/"
 cp assets/sounds/*.wav "${MNT}/usr/share/kos27/sounds/"
-cp scripts/kos27-init.sh     "${MNT}/usr/local/bin/kos27-init.sh"
-cp scripts/kos27-vpn.py      "${MNT}/usr/local/bin/kos27-vpn.py"
-cp scripts/kos27-browser.sh  "${MNT}/usr/local/bin/kos27-browser.sh"
-cp scripts/kos27-xsession.sh "${MNT}/usr/local/bin/kos27-xsession.sh"
-chmod +x "${MNT}/usr/local/bin/kos27-init.sh" "${MNT}/usr/local/bin/kos27-vpn.py" \
-         "${MNT}/usr/local/bin/kos27-browser.sh" "${MNT}/usr/local/bin/kos27-xsession.sh"
+cp scripts/kos27-init.sh         "${MNT}/usr/local/bin/kos27-init.sh"
+cp scripts/kos27-vpn.py          "${MNT}/usr/local/bin/kos27-vpn.py"
+cp scripts/kos27-browser.sh      "${MNT}/usr/local/bin/kos27-browser.sh"
+cp scripts/kos27-xsession.sh     "${MNT}/usr/local/bin/kos27-xsession.sh"
+cp scripts/kos27-autoresize.sh   "${MNT}/usr/local/bin/kos27-autoresize.sh"
+cp scripts/kos27-disks.sh        "${MNT}/usr/local/bin/kos27-disks.sh"
+cp scripts/kos27-install-disk.sh "${MNT}/usr/local/bin/kos27-install-disk.sh"
+cp scripts/kos27-video.sh        "${MNT}/usr/local/bin/kos27-video.sh"
+chmod +x "${MNT}/usr/local/bin/"kos27-*
 
 chroot "${MNT}" /bin/bash -e << 'CHROOT_EOF'
 gcc -O2 -Wall -Wextra -Werror -pthread -I/tmp/kos_src /tmp/kos_src/kos27_shell.c -o /usr/local/bin/kos27-shell
