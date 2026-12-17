@@ -1,22 +1,23 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-IMG_NAME="kos27-v13-probook-ru.img"
-IMG_SIZE_MB=2200
+IMG_NAME="kos27-v15-probook-ru.img"
+IMG_SIZE_MB=3300
 MNT="/mnt/kos27_build"
 APT_CACHE="/tmp/kos27_apt_cache"
+SING_VER="1.10.7"
 
 if [ "$(id -u)" -ne 0 ]; then
     echo "Запустите через sudo: sudo bash build_kos27_img.sh"
     exit 1
 fi
 
-echo "=== [1/6] Инструменты сборки ==="
+echo "=== [1/7] Инструменты сборки ==="
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
-apt-get install -y -qq debootstrap parted dosfstools e2fsprogs grub2-common grub-pc-bin grub-efi-amd64-bin
+apt-get install -y -qq debootstrap parted dosfstools e2fsprogs grub2-common grub-pc-bin grub-efi-amd64-bin curl tar
 
-echo "=== [2/6] Создание образа (${IMG_SIZE_MB} МБ) ==="
+echo "=== [2/7] Создание образа (${IMG_SIZE_MB} МБ) ==="
 rm -f "${IMG_NAME}"
 truncate -s "${IMG_SIZE_MB}M" "${IMG_NAME}"
 parted -s "${IMG_NAME}" mklabel msdos
@@ -40,7 +41,7 @@ mount "${LOOP}p2" "${MNT}"
 mkdir -p "${MNT}/boot/efi"
 mount "${LOOP}p1" "${MNT}/boot/efi"
 
-echo "=== [3/6] Базовая система + Wi-Fi/звук драйверы HP ProBook 420 G2 ==="
+echo "=== [3/7] Базовая система + Wi-Fi + Bluetooth + Chromium + Веб-камера/Микрофон ==="
 debootstrap --arch=amd64 --variant=minbase \
     --components=main,contrib,non-free,non-free-firmware \
     bookworm "${MNT}" http://deb.debian.org/debian
@@ -62,18 +63,33 @@ export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 apt-get install -y -qq --no-install-recommends \
     linux-image-amd64 systemd-sysv dbus udev \
-    network-manager wpasupplicant wireless-tools rfkill pciutils \
+    network-manager wpasupplicant wireless-tools rfkill pciutils iproute2 \
+    bluez pulseaudio pulseaudio-module-bluetooth pulseaudio-utils alsa-utils \
     firmware-iwlwifi firmware-realtek firmware-brcm80211 firmware-atheros \
-    alsa-utils curl ca-certificates gcc libc6-dev kbd
+    xserver-xorg-core xserver-xorg-input-libinput xserver-xorg-video-fbdev \
+    xinit openbox x11-xkb-utils x11-xserver-utils fonts-dejavu-core \
+    chromium chromium-l10n \
+    v4l-utils python3-minimal curl ca-certificates gcc libc6-dev kbd
 rm -rf /var/lib/apt/lists/*
 CHROOT_EOF
 
-echo "=== [4/6] Сборка оболочки KOS27 и звуков ==="
+echo "=== [4/7] Установка VPN-ядра sing-box v${SING_VER} ==="
+curl -fsSL "https://github.com/SagerNet/sing-box/releases/download/v${SING_VER}/sing-box-${SING_VER}-linux-amd64.tar.gz" -o /tmp/sing-box.tar.gz
+tar -xzf /tmp/sing-box.tar.gz -C /tmp
+cp "/tmp/sing-box-${SING_VER}-linux-amd64/sing-box" "${MNT}/usr/local/bin/sing-box"
+chmod +x "${MNT}/usr/local/bin/sing-box"
+rm -rf /tmp/sing-box.tar.gz "/tmp/sing-box-${SING_VER}-linux-amd64"
+
+echo "=== [5/7] Сборка оболочки KOS27 v15.0 (точный дизайн KOS27 сохранён!) ==="
 mkdir -p "${MNT}/usr/share/kos27/sounds" "${MNT}/var/lib/kos27/drive_c" "${MNT}/tmp/kos_src"
-cp src/kos27_shell.c src/kos27_assets.h "${MNT}/tmp/kos_src/"
+cp src/kos27_shell.c src/kos27_assets.h src/kos27_vpn.h src/kos27_media.h src/kos27_ppt.h src/kos27_bt.h "${MNT}/tmp/kos_src/"
 cp assets/sounds/*.wav "${MNT}/usr/share/kos27/sounds/"
-cp scripts/kos27-init.sh "${MNT}/usr/local/bin/kos27-init.sh"
-chmod +x "${MNT}/usr/local/bin/kos27-init.sh"
+cp scripts/kos27-init.sh     "${MNT}/usr/local/bin/kos27-init.sh"
+cp scripts/kos27-vpn.py      "${MNT}/usr/local/bin/kos27-vpn.py"
+cp scripts/kos27-browser.sh  "${MNT}/usr/local/bin/kos27-browser.sh"
+cp scripts/kos27-xsession.sh "${MNT}/usr/local/bin/kos27-xsession.sh"
+chmod +x "${MNT}/usr/local/bin/kos27-init.sh" "${MNT}/usr/local/bin/kos27-vpn.py" \
+         "${MNT}/usr/local/bin/kos27-browser.sh" "${MNT}/usr/local/bin/kos27-xsession.sh"
 
 chroot "${MNT}" /bin/bash -e << 'CHROOT_EOF'
 gcc -O2 -Wall -Wextra -Werror -pthread -I/tmp/kos_src /tmp/kos_src/kos27_shell.c -o /usr/local/bin/kos27-shell
@@ -82,7 +98,7 @@ rm -rf /tmp/kos_src
 apt-get purge -y -qq gcc libc6-dev && apt-get autoremove -y -qq
 CHROOT_EOF
 
-echo "=== [5/6] Тихий автозапуск KOS27 (0 следов Linux) ==="
+echo "=== [6/7] Тихий автозапуск KOS27 (0 следов Linux) ==="
 ROOT_UUID=$(blkid -s UUID -o value "${LOOP}p2")
 EFI_UUID=$(blkid -s UUID -o value "${LOOP}p1")
 cat > "${MNT}/etc/fstab" << EOF
@@ -95,8 +111,8 @@ rm -f "${MNT}/etc/systemd/system/getty.target.wants/getty@tty1.service"
 cat > "${MNT}/etc/systemd/system/kos27.service" << 'EOF'
 [Unit]
 Description=KOS27 Home Desktop
-After=systemd-udev-settle.service NetworkManager.service sound.target
-Wants=NetworkManager.service
+After=systemd-udev-settle.service NetworkManager.service bluetooth.service sound.target
+Wants=NetworkManager.service bluetooth.service
 
 [Service]
 Type=simple
@@ -114,7 +130,7 @@ WantedBy=multi-user.target
 EOF
 ln -sf /etc/systemd/system/kos27.service "${MNT}/etc/systemd/system/multi-user.target.wants/kos27.service"
 
-echo "=== [6/6] Установка тихого загрузчика GRUB (Legacy + UEFI) ==="
+echo "=== [7/7] Установка тихого загрузчика GRUB (Legacy + UEFI) ==="
 VMLINUZ=$(basename "$(ls "${MNT}"/boot/vmlinuz-* | head -n 1)")
 INITRD=$(basename "$(ls "${MNT}"/boot/initrd.img-* | head -n 1)")
 
