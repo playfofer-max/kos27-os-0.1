@@ -1,3 +1,119 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+IMG_NAME="kos27-v13-probook-ru.img"
+IMG_SIZE_MB=2200
+MNT="/mnt/kos27_build"
+APT_CACHE="/tmp/kos27_apt_cache"
+
+if [ "$(id -u)" -ne 0 ]; then
+    echo "Запустите через sudo: sudo bash build_kos27_img.sh"
+    exit 1
+fi
+
+echo "=== [1/6] Инструменты сборки ==="
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -qq
+apt-get install -y -qq debootstrap parted dosfstools e2fsprogs grub2-common grub-pc-bin grub-efi-amd64-bin
+
+echo "=== [2/6] Создание образа (${IMG_SIZE_MB} МБ) ==="
+rm -f "${IMG_NAME}"
+truncate -s "${IMG_SIZE_MB}M" "${IMG_NAME}"
+parted -s "${IMG_NAME}" mklabel msdos
+parted -s "${IMG_NAME}" mkpart primary fat32 2MiB 100MiB
+parted -s "${IMG_NAME}" set 1 boot on
+parted -s "${IMG_NAME}" mkpart primary ext4 100MiB 100%
+
+LOOP=$(losetup -fP --show "${IMG_NAME}")
+cleanup() {
+    set +e
+    umount -lf "${MNT}/var/cache/apt/archives" "${MNT}/dev/pts" "${MNT}/dev" "${MNT}/proc" "${MNT}/sys" "${MNT}/boot/efi" "${MNT}" 2>/dev/null || true
+    losetup -d "${LOOP}" 2>/dev/null || true
+}
+trap cleanup EXIT
+
+mkfs.vfat -F 32 -n "KOS27_EFI" "${LOOP}p1"
+mkfs.ext4 -q -F -m 1 -L "KOS27_ROOT" "${LOOP}p2"
+
+mkdir -p "${MNT}" "${APT_CACHE}/partial"
+mount "${LOOP}p2" "${MNT}"
+mkdir -p "${MNT}/boot/efi"
+mount "${LOOP}p1" "${MNT}/boot/efi"
+
+echo "=== [3/6] Базовая система + Wi-Fi/звук драйверы HP ProBook 420 G2 ==="
+debootstrap --arch=amd64 --variant=minbase \
+    --components=main,contrib,non-free,non-free-firmware \
+    bookworm "${MNT}" http://deb.debian.org/debian
+
+cat > "${MNT}/etc/apt/sources.list" << 'EOF'
+deb http://deb.debian.org/debian bookworm main contrib non-free non-free-firmware
+deb http://deb.debian.org/debian bookworm-updates main contrib non-free non-free-firmware
+EOF
+
+mkdir -p "${MNT}/var/cache/apt/archives"
+mount --bind "${APT_CACHE}" "${MNT}/var/cache/apt/archives"
+mount --bind /dev           "${MNT}/dev"
+mount --bind /dev/pts       "${MNT}/dev/pts"
+mount --bind /proc          "${MNT}/proc"
+mount --bind /sys           "${MNT}/sys"
+
+chroot "${MNT}" /bin/bash -e << 'CHROOT_EOF'
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -qq
+apt-get install -y -qq --no-install-recommends \
+    linux-image-amd64 systemd-sysv dbus udev \
+    network-manager wpasupplicant wireless-tools rfkill pciutils \
+    firmware-iwlwifi firmware-realtek firmware-brcm80211 firmware-atheros \
+    alsa-utils curl ca-certificates gcc libc6-dev kbd
+rm -rf /var/lib/apt/lists/*
+CHROOT_EOF
+
+echo "=== [4/6] Сборка оболочки KOS27 и звуков ==="
+mkdir -p "${MNT}/usr/share/kos27/sounds" "${MNT}/var/lib/kos27/drive_c" "${MNT}/tmp/kos_src"
+cp src/kos27_shell.c src/kos27_assets.h "${MNT}/tmp/kos_src/"
+cp assets/sounds/*.wav "${MNT}/usr/share/kos27/sounds/"
+cp scripts/kos27-init.sh "${MNT}/usr/local/bin/kos27-init.sh"
+chmod +x "${MNT}/usr/local/bin/kos27-init.sh"
+
+chroot "${MNT}" /bin/bash -e << 'CHROOT_EOF'
+gcc -O2 -Wall -Wextra -Werror -pthread -I/tmp/kos_src /tmp/kos_src/kos27_shell.c -o /usr/local/bin/kos27-shell
+chmod +x /usr/local/bin/kos27-shell
+rm -rf /tmp/kos_src
+apt-get purge -y -qq gcc libc6-dev && apt-get autoremove -y -qq
+CHROOT_EOF
+
+echo "=== [5/6] Тихий автозапуск KOS27 (0 следов Linux) ==="
+ROOT_UUID=$(blkid -s UUID -o value "${LOOP}p2")
+EFI_UUID=$(blkid -s UUID -o value "${LOOP}p1")
+cat > "${MNT}/etc/fstab" << EOF
+UUID=${ROOT_UUID} / ext4 errors=remount-ro 0 1
+UUID=${EFI_UUID} /boot/efi vfat umask=0077 0 2
+EOF
+echo "kos27" > "${MNT}/etc/hostname"
+
+rm -f "${MNT}/etc/systemd/system/getty.target.wants/getty@tty1.service"
+cat > "${MNT}/etc/systemd/system/kos27.service" << 'EOF'
+[Unit]
+Description=KOS27 Home Desktop
+After=systemd-udev-settle.service NetworkManager.service sound.target
+Wants=NetworkManager.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/kos27-init.sh
+StandardInput=tty
+StandardOutput=null
+StandardError=null
+TTYPath=/dev/tty1
+TTYReset=yes
+TTYVHangup=yes
+Restart=always
+
+[Install]
+WantedBy=multi-user.target
+EOF
+ln -sf /etc/systemd/system/kos27.service "${MNT}/etc/systemd/system/multi-user.target.wants/kos27.service"
+
 echo "=== [6/6] Установка тихого загрузчика GRUB (Legacy + UEFI) ==="
 VMLINUZ=$(basename "$(ls "${MNT}"/boot/vmlinuz-* | head -n 1)")
 INITRD=$(basename "$(ls "${MNT}"/boot/initrd.img-* | head -n 1)")
@@ -21,4 +137,5 @@ grub-install --target=i386-pc --boot-directory="${MNT}/boot" --recheck --force "
 grub-install --target=x86_64-efi --boot-directory="${MNT}/boot" --efi-directory="${MNT}/boot/efi" --bootloader-id=KOS27 --removable --no-nvram
 
 sync
+ls -lh "${IMG_NAME}"
 echo "ГОТОВО! Образ ${IMG_NAME} успешно собран!"
