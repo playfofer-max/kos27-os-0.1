@@ -1,0 +1,24 @@
+name: Build KOS27 v13 (HP ProBook 420 G2 Wi-Fi)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build-kos27-img:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout KOS27 Project
+        uses: actions/checkout@v4
+
+      - name: Build Silent Bootable USB Image (.img for Rufus)
+        run: |
+          chmod +x build_kos27_img.sh scripts/kos27-init.sh
+          sudo bash build_kos27_img.sh
+          zip -9 kos27-v13-probook-ru.img.zip kos27-v13-probook-ru.img
+
+      - name: Upload Ready-to-Flash Rufus Image
+        uses: actions/upload-artifact@v4
+        with:
+          name: kos27-v13-probook-ru-img
+          path: kos27-v13-probook-ru.img.zip
+          retention-days: 14
