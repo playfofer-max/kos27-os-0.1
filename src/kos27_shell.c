@@ -18,6 +18,8 @@
 #include <sys/wait.h>
 #include <linux/fb.h>
 #include <linux/input.h>
+#include <linux/kd.h>
+#include <linux/vt.h>
 
 #include "kos27_assets.h"
 
@@ -57,9 +59,14 @@ static const uint32_t ICON_PAL32[16] = {
     0x00DF3838u, 0x00B84CD4u, 0x00F0C838u, 0x00FFFFFFu
 };
 
-static int       g_fb_fd = -1, g_scr_w = 1366, g_scr_h = 768, g_fb_bpp = 32, g_fb_pitch = 1366 * 4;
+static int       g_fb_fd = -1, g_tty_fd = -1;
+static int       g_scr_w = 1366, g_scr_h = 768, g_fb_w = 1366, g_fb_h = 768;
+static int       g_fb_bpp = 32, g_fb_pitch = 1366 * 4, g_fb_xoff = 0, g_fb_yoff = 0;
+static uint32_t  g_fb_r_off = 16, g_fb_g_off = 8, g_fb_b_off = 0;
+static struct fb_var_screeninfo g_fb_vi;
+static char      g_fb_drv_name[64] = "";
 static uint8_t*  g_fb_map = NULL;
-static size_t    g_fb_size = 0;
+static size_t    g_fb_size = 0, g_backbuf_cap = 0;
 static uint32_t* g_backbuf = NULL;
 static int       g_vsync_on = 1, g_headless = 0;
 static volatile int g_need_redraw = 1;
@@ -100,23 +107,102 @@ static void backlight_apply(void) {
     FILE* f = fopen(pc, "w"); if (f) { fprintf(f, "%ld\n", v); fclose(f); }
 }
 
-static void fb_init(void) {
-    if (g_headless) { g_scr_w = 1366; g_scr_h = 768; g_fb_bpp = 32; g_fb_pitch = g_scr_w * 4; g_backbuf = (uint32_t*)calloc((size_t)g_scr_w * (size_t)g_scr_h, 4); return; }
-    g_fb_fd = open("/dev/fb0", O_RDWR); if (g_fb_fd < 0) { perror("fb0"); exit(1); }
-    struct fb_var_screeninfo vi; struct fb_fix_screeninfo fi;
-    if (ioctl(g_fb_fd, FBIOGET_VSCREENINFO, &vi) < 0 || ioctl(g_fb_fd, FBIOGET_FSCREENINFO, &fi) < 0) { perror("fb ioctl"); exit(1); }
-    g_scr_w = vi.xres < 640 ? 640 : (int)vi.xres; g_scr_h = vi.yres < 480 ? 480 : (int)vi.yres;
-    g_fb_bpp = (int)vi.bits_per_pixel; g_fb_pitch = (int)fi.line_length;
-    g_fb_size = (size_t)g_fb_pitch * (size_t)(vi.yres_virtual > vi.yres ? vi.yres_virtual : vi.yres);
-    g_fb_map = (uint8_t*)mmap(0, g_fb_size, PROT_READ | PROT_WRITE, MAP_SHARED, g_fb_fd, 0);
-    if (g_fb_map == MAP_FAILED) { perror("mmap"); exit(1); }
-    if (!g_backbuf) g_backbuf = (uint32_t*)calloc((size_t)g_scr_w * (size_t)g_scr_h, 4);
+static void tty_set_graphics(int enable) {
+    if (g_headless) return;
+    if (enable) {
+        if (g_tty_fd < 0) {
+            g_tty_fd = open("/dev/tty1", O_RDWR | O_CLOEXEC);
+            if (g_tty_fd < 0) g_tty_fd = open("/dev/tty0", O_RDWR | O_CLOEXEC);
+        }
+        if (g_tty_fd >= 0) {
+            (void)ioctl(g_tty_fd, KDSETMODE, KD_GRAPHICS);
+        }
+    } else {
+        if (g_tty_fd >= 0) {
+            (void)ioctl(g_tty_fd, KDSETMODE, KD_TEXT);
+            close(g_tty_fd);
+            g_tty_fd = -1;
+        }
+    }
 }
 
 static void fb_close(void) {
     if (g_headless) return;
     if (g_fb_map && g_fb_map != MAP_FAILED) { munmap(g_fb_map, g_fb_size); g_fb_map = NULL; }
     if (g_fb_fd >= 0) { close(g_fb_fd); g_fb_fd = -1; }
+    tty_set_graphics(0);
+}
+
+static void kos27_cleanup_atexit(void) {
+    fb_close();
+}
+
+static void kos27_term_signal(int sig) {
+    (void)sig;
+    fb_close();
+    _exit(0);
+}
+
+static void fb_init(void) {
+    if (g_headless) {
+        g_scr_w = g_fb_w = 1366; g_scr_h = g_fb_h = 768; g_fb_bpp = 32; g_fb_pitch = g_scr_w * 4;
+        size_t need = (size_t)g_scr_w * (size_t)g_scr_h;
+        if (need > g_backbuf_cap) { free(g_backbuf); g_backbuf = (uint32_t*)calloc(need, 4); g_backbuf_cap = need; }
+        return;
+    }
+    tty_set_graphics(1);
+    for (int tries = 0; tries < 20; tries++) {
+        g_fb_fd = open("/dev/fb0", O_RDWR | O_CLOEXEC);
+        if (g_fb_fd >= 0) break;
+        usleep(100000);
+    }
+    if (g_fb_fd < 0) { perror("fb0"); tty_set_graphics(0); exit(1); }
+    (void)ioctl(g_fb_fd, FBIOBLANK, FB_BLANK_UNBLANK);
+    struct fb_var_screeninfo vi; struct fb_fix_screeninfo fi;
+    memset(&vi, 0, sizeof(vi)); memset(&fi, 0, sizeof(fi));
+    if (ioctl(g_fb_fd, FBIOGET_VSCREENINFO, &vi) < 0 || ioctl(g_fb_fd, FBIOGET_FSCREENINFO, &fi) < 0) {
+        perror("fb ioctl"); fb_close(); exit(1);
+    }
+    if (vi.xoffset != 0 || vi.yoffset != 0) {
+        vi.xoffset = 0; vi.yoffset = 0;
+        (void)ioctl(g_fb_fd, FBIOPAN_DISPLAY, &vi);
+        (void)ioctl(g_fb_fd, FBIOGET_VSCREENINFO, &vi);
+    }
+    g_fb_vi = vi;
+    g_fb_w = (int)vi.xres; g_fb_h = (int)vi.yres;
+    if (g_fb_w < 320 || g_fb_h < 200) {
+        fprintf(stderr, "KOS27 FB invalid res %dx%d\n", g_fb_w, g_fb_h);
+        fb_close(); exit(1);
+    }
+    g_fb_bpp = (int)vi.bits_per_pixel;
+    if (g_fb_bpp != 32 && g_fb_bpp != 24 && g_fb_bpp != 16) g_fb_bpp = 32;
+    g_fb_pitch = (int)fi.line_length;
+    if (g_fb_pitch < g_fb_w * (g_fb_bpp / 8)) g_fb_pitch = g_fb_w * (g_fb_bpp / 8);
+    g_fb_xoff = (int)vi.xoffset; g_fb_yoff = (int)vi.yoffset;
+    g_fb_r_off = vi.red.offset; g_fb_g_off = vi.green.offset; g_fb_b_off = vi.blue.offset;
+    size_t min_len = (size_t)g_fb_pitch * (size_t)(g_fb_h + g_fb_yoff);
+    g_fb_size = (fi.smem_len > 0) ? (size_t)fi.smem_len : min_len;
+    if (g_fb_size < (size_t)g_fb_pitch) {
+        fprintf(stderr, "KOS27 FB smem_len too small (%zu)\n", g_fb_size);
+        fb_close(); exit(1);
+    }
+    g_fb_map = (uint8_t*)mmap(0, g_fb_size, PROT_READ | PROT_WRITE, MAP_SHARED, g_fb_fd, 0);
+    if (g_fb_map == MAP_FAILED) {
+        g_fb_map = NULL;
+        perror("mmap"); fb_close(); exit(1);
+    }
+    g_scr_w = g_fb_w; g_scr_h = g_fb_h;
+    size_t need = (size_t)g_scr_w * (size_t)g_scr_h;
+    if (need > g_backbuf_cap) {
+        free(g_backbuf);
+        g_backbuf = (uint32_t*)calloc(need, 4);
+        g_backbuf_cap = need;
+    }
+    read_sysfs_str("/sys/class/graphics/fb0/name", g_fb_drv_name, sizeof(g_fb_drv_name));
+    g_vsync_on = 1;
+    fprintf(stderr, "KOS27 FB ready: %s %dx%d %dbpp pitch=%d smem=%zu rgb=(%u,%u,%u) off=(%d,%d)\n",
+            g_fb_drv_name[0] ? g_fb_drv_name : "fb0", g_fb_w, g_fb_h, g_fb_bpp, g_fb_pitch, g_fb_size,
+            g_fb_r_off, g_fb_g_off, g_fb_b_off, g_fb_xoff, g_fb_yoff);
 }
 
 static int  g_ev_fds[32];
@@ -137,20 +223,66 @@ static void input_close_all(void) {
 }
 
 static void fb_present(int do_vsync) {
-    if (g_headless || !g_fb_map) return;
-    if (do_vsync && g_vsync_on) { int z = 0; (void)ioctl(g_fb_fd, FBIO_WAITFORVSYNC, &z); }
+    if (g_headless || !g_fb_map || !g_backbuf) return;
+    if (do_vsync && g_vsync_on) {
+        int z = 0;
+        if (ioctl(g_fb_fd, FBIO_WAITFORVSYNC, &z) < 0) {
+            if (errno == ENOTTY || errno == EINVAL || errno == ENOSYS) g_vsync_on = 0;
+        }
+    }
     int sw_dim = (!g_bl_hw_ok && g_brightness < 100) ? g_brightness : 100;
-    if (g_fb_bpp == 32) {
-        if (sw_dim == 100 && !g_night_light) { for (int y = 0; y < g_scr_h; y++) memcpy(g_fb_map + (size_t)y * (size_t)g_fb_pitch, g_backbuf + (size_t)y * (size_t)g_scr_w, (size_t)g_scr_w * 4u); }
-        else {
-            uint32_t rm = (uint32_t)sw_dim, gm = (uint32_t)(g_night_light ? (sw_dim * 90) / 100 : sw_dim), bm = (uint32_t)(g_night_light ? (sw_dim * 68) / 100 : sw_dim);
-            for (int y = 0; y < g_scr_h; y++) { uint32_t* d = (uint32_t*)(g_fb_map + (size_t)y * (size_t)g_fb_pitch); const uint32_t* s = g_backbuf + (size_t)y * (size_t)g_scr_w;
-                for (int x = 0; x < g_scr_w; x++) { uint32_t c = s[x]; d[x] = (((((c>>16)&0xFFu)*rm)/100u)<<16)|(((((c>>8)&0xFFu)*gm)/100u)<<8)|(((c&0xFFu)*bm)/100u); }
+    uint32_t rm = (uint32_t)sw_dim;
+    uint32_t gm = (uint32_t)(g_night_light ? (sw_dim * 90) / 100 : sw_dim);
+    uint32_t bm = (uint32_t)(g_night_light ? (sw_dim * 68) / 100 : sw_dim);
+    int bpp_bytes = g_fb_bpp / 8;
+    if (bpp_bytes < 2) return;
+    int cw = g_scr_w < g_fb_w ? g_scr_w : g_fb_w;
+    int ch = g_scr_h < g_fb_h ? g_scr_h : g_fb_h;
+    int max_w = (g_fb_pitch / bpp_bytes) - g_fb_xoff;
+    if (max_w < cw) cw = max_w;
+    if (cw <= 0 || ch <= 0) return;
+    int is_bgr_swap = (g_fb_r_off == 0 && g_fb_b_off == 16);
+
+    for (int y = 0; y < ch; y++) {
+        size_t row_off = (size_t)(y + g_fb_yoff) * (size_t)g_fb_pitch + (size_t)g_fb_xoff * (size_t)bpp_bytes;
+        if (row_off + (size_t)cw * (size_t)bpp_bytes > g_fb_size) break;
+        const uint32_t* s = g_backbuf + (size_t)y * (size_t)g_scr_w;
+        uint8_t* dst = g_fb_map + row_off;
+        if (g_fb_bpp == 32) {
+            if (sw_dim == 100 && !g_night_light && !is_bgr_swap) {
+                memcpy(dst, s, (size_t)cw * 4u);
+            } else {
+                uint32_t* d = (uint32_t*)dst;
+                for (int x = 0; x < cw; x++) {
+                    uint32_t c = s[x];
+                    uint32_t r = (((c >> 16) & 0xFFu) * rm) / 100u;
+                    uint32_t g = (((c >> 8)  & 0xFFu) * gm) / 100u;
+                    uint32_t b = ((c & 0xFFu) * bm) / 100u;
+                    d[x] = is_bgr_swap ? ((b << 16) | (g << 8) | r) : ((r << 16) | (g << 8) | b);
+                }
+            }
+        } else if (g_fb_bpp == 24) {
+            for (int x = 0; x < cw; x++) {
+                uint32_t c = s[x];
+                uint8_t r = (uint8_t)((((c >> 16) & 0xFFu) * rm) / 100u);
+                uint8_t g = (uint8_t)((((c >> 8)  & 0xFFu) * gm) / 100u);
+                uint8_t b = (uint8_t)(((c & 0xFFu) * bm) / 100u);
+                if (is_bgr_swap) { dst[x*3+0] = r; dst[x*3+1] = g; dst[x*3+2] = b; }
+                else             { dst[x*3+0] = b; dst[x*3+1] = g; dst[x*3+2] = r; }
+            }
+        } else if (g_fb_bpp == 16) {
+            uint16_t* d = (uint16_t*)dst;
+            for (int x = 0; x < cw; x++) {
+                uint32_t c = s[x];
+                uint32_t r = (((c >> 16) & 0xFFu) * rm) / 100u;
+                uint32_t g = (((c >> 8)  & 0xFFu) * gm) / 100u;
+                uint32_t b = ((c & 0xFFu) * bm) / 100u;
+                d[x] = (uint16_t)(((r & 0xF8u) << 8) | ((g & 0xFCu) << 3) | ((b & 0xF8u) >> 3));
             }
         }
-    } else if (g_fb_bpp == 16) {
-        for (int y = 0; y < g_scr_h; y++) { uint16_t* d = (uint16_t*)(g_fb_map + (size_t)y * (size_t)g_fb_pitch); const uint32_t* s = g_backbuf + (size_t)y * (size_t)g_scr_w; for (int x = 0; x < g_scr_w; x++) { uint32_t c = s[x]; d[x] = (uint16_t)((((c>>16)&0xF8u)<<8)|(((c>>8)&0xFCu)<<3)|((c&0xF8u)>>3)); } }
     }
+    /* Trigger DRM fbdev damage/frontbuffer flush on Intel i915 / simpledrm */
+    (void)ioctl(g_fb_fd, FBIOPAN_DISPLAY, &g_fb_vi);
 }
 
 /* ---------------- UTF-8 <-> CP1251 ---------------- */
@@ -191,7 +323,19 @@ static void cp1251_to_utf8(const char* in, char* out, int max_out) {
 static int g_volume_pct = 80, g_sound_muted = 0;
 static void spawn_detached(char* const argv[]) {
     pid_t pid = fork();
-    if (pid == 0) { int dn = open("/dev/null", O_RDWR); if (dn >= 0) { dup2(dn,0); dup2(dn,1); dup2(dn,2); close(dn); } execvp(argv[0], argv); _exit(127); }
+    if (pid == 0) {
+        pid_t gpid = fork();
+        if (gpid == 0) {
+            int dn = open("/dev/null", O_RDWR);
+            if (dn >= 0) { dup2(dn,0); dup2(dn,1); dup2(dn,2); close(dn); }
+            execvp(argv[0], argv);
+            _exit(127);
+        }
+        _exit(0);
+    } else if (pid > 0) {
+        int st = 0;
+        waitpid(pid, &st, 0);
+    }
 }
 static void audio_apply_volume(void) {
     if (g_headless) return;
@@ -1053,7 +1197,7 @@ static void draw_single_window(int app, int active) {
         time_t now=time(NULL); struct tm* tm=localtime(&now); char dt[64]; snprintf(dt,sizeof(dt),"\302\360\345\354\377: %02d:%02d:%02d  \304\340\362\340: %02d.%02d.%04d",tm->tm_hour,tm->tm_min,tm->tm_sec,tm->tm_mday,tm->tm_mon+1,tm->tm_year+1900);
         draw_text_bold(wx+24, wy+46, dt, C_NAVY, 0); draw_bevel_box(wx+24, wy+78, ww-48, 204, C_WHITE, 1);
         static const char* D[7]={"\317\355","\302\362","\321\360","\327\362","\317\362","\321\341","\302\361"}; for (int i=0;i<7;i++) draw_text_bold(wx+38+i*56, wy+88, D[i], i>=5?C_RED:C_NAVY, 0);
-        int day=1; for (int r=0;r<5&&day<=31;r++) for (int c=0;c<7&&day<=31;c++) { int bx=wx+32+c*56,by=wy+114+r*30,td=(day==tm->tm_mday); if (td) fill_rect(bx,by,44,24,C_NAVY); char ds[6]; snprintf(ds,sizeof(ds),"%2d",day); draw_text_bold(bx+12,by+5,ds,td?C_WHITE:(c>=5?C_RED:C_INK),1); day++; }
+        int day=1; for (int r=0;r<5&&day<=31;r++) for (int c=0;c<7&&day<=31;c++) { int bx=wx+32+c*56,by=wy+114+r*30,td=(day==tm->tm_mday); if (td) fill_rect(bx,by,44,24,C_NAVY); char ds[16]; snprintf(ds,sizeof(ds),"%2d",day); draw_text_bold(bx+12,by+5,ds,td?C_WHITE:(c>=5?C_RED:C_INK),1); day++; }
         draw_button(wx+ww-104, wy+wh-40, 84, 28, "\307\340\352\360\373\362\374");
     } else if (app == APP_FILEMGR) {
         /* Top Drive Selector Bar: [C:] [\307\340\343\360\363\347\352\350] [D:] [E:] [\316\341\355\356\342\350\362\374] */
@@ -1669,8 +1813,30 @@ static void save_ppm(const char* path) {
     fclose(f);
 }
 
+static void fb_check_reopen(void) {
+    if (g_headless) return;
+    char cur_drv[64] = "";
+    read_sysfs_str("/sys/class/graphics/fb0/name", cur_drv, sizeof(cur_drv));
+    int changed = (cur_drv[0] && g_fb_drv_name[0] && strcmp(cur_drv, g_fb_drv_name) != 0);
+    if (!changed && g_fb_fd >= 0) {
+        struct fb_var_screeninfo vi;
+        if (ioctl(g_fb_fd, FBIOGET_VSCREENINFO, &vi) < 0 || (int)vi.xres != g_fb_w || (int)vi.yres != g_fb_h) {
+            changed = 1;
+        }
+    }
+    if (changed) {
+        fb_close();
+        fb_init();
+        backlight_init();
+        backlight_apply();
+        g_need_redraw = 1;
+    }
+}
+
 int main(int argc, char** argv) {
-    signal(SIGCHLD, SIG_IGN);
+    atexit(kos27_cleanup_atexit);
+    signal(SIGTERM, kos27_term_signal);
+    signal(SIGINT,  kos27_term_signal);
     if (argc >= 3 && strcmp(argv[1], "--test-render") == 0) {
         g_headless = 1; fb_init(); wm_init_defaults(); battery_poll();
         open_app(APP_PPT);    g_wins[APP_PPT].x = 40;    g_wins[APP_PPT].y = 30;
@@ -1737,7 +1903,7 @@ int main(int argc, char** argv) {
             if (ms >= sp[g_snake.spd % 3]) { last_snk = now; if (snake_step()) g_need_redraw = 1; }
         }
         if (g_toast_msg[0] && time(NULL) > g_toast_until) { g_toast_msg[0] = 0; g_need_redraw = 1; }
-        if (now.tv_sec - last_bat.tv_sec >= 5) { last_bat = now; battery_poll(); sys_poll_stats(); g_need_redraw = 1; }
+        if (now.tv_sec - last_bat.tv_sec >= 3) { last_bat = now; fb_check_reopen(); if (g_med_pid > 0 && waitpid(g_med_pid, NULL, WNOHANG) > 0) { g_med_pid = -1; g_med_playing = 0; } battery_poll(); sys_poll_stats(); g_need_redraw = 1; }
         if (g_need_redraw) { g_need_redraw = 0; render_all(); }
         usleep(6000);
     }

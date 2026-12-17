@@ -68,21 +68,45 @@ EOF
     INITRD=$(basename "$(ls "${IMNT}"/boot/initrd.img-* | head -n 1)")
     mkdir -p "${IMNT}/boot/grub"
     cat > "${IMNT}/boot/grub/grub.cfg" << EOF
-set timeout=0
+set timeout=2
 set default=0
-insmod all_video
-insmod gfxterm
-set gfxmode=auto
-set gfxpayload=keep
-menuentry "KOS27" {
+insmod part_msdos
+insmod ext2
+insmod fat
+insmod search_fs_uuid
+
+menuentry "KOS27 v16.1 (HP ProBook - Intel HD Graphics)" {
     search --no-floppy --fs-uuid --set=root ${ROOT_UUID}
-    linux /boot/${VMLINUZ} root=UUID=${ROOT_UUID} ro quiet loglevel=0 rd.udev.log_level=0 udev.log_priority=0 logo.nologo vt.global_cursor_default=0 consoleblank=0 systemd.show_status=false fbcon=nodefer
+    if [ "\$grub_platform" = "efi" ]; then
+        insmod efi_gop
+        insmod efi_uga
+        set gfxpayload=keep
+    else
+        set gfxpayload=text
+    fi
+    linux /boot/${VMLINUZ} root=UUID=${ROOT_UUID} ro rootwait quiet loglevel=0 rd.udev.log_level=0 udev.log_priority=0 logo.nologo vt.global_cursor_default=0 consoleblank=0 systemd.show_status=false i915.modeset=1 i915.enable_psr=0 i915.enable_fbc=0 i915.enable_dc=0
+    initrd /boot/${INITRD}
+}
+
+menuentry "KOS27 v16.1 (Safe Graphics / VESA-UEFI)" {
+    search --no-floppy --fs-uuid --set=root ${ROOT_UUID}
+    insmod all_video
+    set gfxpayload=1024x768x32,1024x768,auto
+    linux /boot/${VMLINUZ} root=UUID=${ROOT_UUID} ro rootwait nomodeset quiet loglevel=0 logo.nologo vt.global_cursor_default=0 consoleblank=0 systemd.show_status=false
     initrd /boot/${INITRD}
 }
 EOF
 
     grub-install --target=i386-pc --boot-directory="${IMNT}/boot" --recheck --force "${TARGET}" >/dev/null 2>&1
     grub-install --target=x86_64-efi --boot-directory="${IMNT}/boot" --efi-directory="${IMNT}/boot/efi" --bootloader-id=KOS27 --removable --no-nvram >/dev/null 2>&1
+    mkdir -p "${IMNT}/boot/efi/EFI/BOOT" "${IMNT}/boot/efi/EFI/KOS27"
+    for efi_cfg in "${IMNT}/boot/efi/EFI/BOOT/grub.cfg" "${IMNT}/boot/efi/EFI/KOS27/grub.cfg"; do
+        cat > "${efi_cfg}" << EOF
+search --no-floppy --fs-uuid --set=root ${ROOT_UUID}
+set prefix=(\$root)/boot/grub
+configfile (\$root)/boot/grub/grub.cfg
+EOF
+    done
 
     sync
     umount -lf "${IMNT}/boot/efi" "${IMNT}" 2>/dev/null || true
