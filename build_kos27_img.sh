@@ -2,7 +2,7 @@
 set -euo pipefail
 
 IMG_NAME="kos27-v16-probook-ru.img"
-IMG_SIZE_MB=3900
+IMG_SIZE_MB=6000
 MNT="/mnt/kos27_build"
 APT_CACHE="/tmp/kos27_apt_cache"
 SING_VER="1.10.7"
@@ -17,7 +17,7 @@ export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 apt-get install -y -qq debootstrap parted dosfstools e2fsprogs grub2-common grub-pc-bin grub-efi-amd64-bin curl tar
 
-echo "=== [2/7] Создание базового образа (${IMG_SIZE_MB} МБ, авто-расширение до 500 ГБ / 2 ТБ!) ==="
+echo "=== [2/7] Создание образа KOS27 v18.3 (${IMG_SIZE_MB} МБ, авто-расширение до 500 ГБ / 2 ТБ!) ==="
 rm -f "${IMG_NAME}"
 truncate -s "${IMG_SIZE_MB}M" "${IMG_NAME}"
 parted -s "${IMG_NAME}" mklabel msdos
@@ -30,6 +30,7 @@ cleanup() {
     set +e
     umount -lf "${MNT}/var/cache/apt/archives" "${MNT}/dev/pts" "${MNT}/dev" "${MNT}/proc" "${MNT}/sys" "${MNT}/boot/efi" "${MNT}" 2>/dev/null || true
     losetup -d "${LOOP}" 2>/dev/null || true
+    rm -rf "${APT_CACHE}" 2>/dev/null || true
 }
 trap cleanup EXIT
 
@@ -41,7 +42,7 @@ mount "${LOOP}p2" "${MNT}"
 mkdir -p "${MNT}/boot/efi"
 mount "${LOOP}p1" "${MNT}/boot/efi"
 
-echo "=== [3/7] Базовая система + Intel i915/ProBook прошивки + 500 ГБ HDD/SSD + Chromium + Bluetooth + mpv ==="
+echo "=== [3/7] Базовая система + 3D драйверы Intel HD 5500 (OpenGL/Vulkan/VA-API 64+32) + Wine + Java + Steam ==="
 debootstrap --arch=amd64 --variant=minbase \
     --components=main,contrib,non-free,non-free-firmware \
     bookworm "${MNT}" http://deb.debian.org/debian
@@ -60,20 +61,43 @@ mount --bind /sys           "${MNT}/sys"
 
 chroot "${MNT}" /bin/bash -e << 'CHROOT_EOF'
 export DEBIAN_FRONTEND=noninteractive
+dpkg --add-architecture i386
 apt-get update -qq
+
+# Core OS, hardware firmware, 3D Mesa OpenGL 4.6 + Vulkan + VA-API (64-bit & 32-bit), Audio 64+32
 apt-get install -y -qq --no-install-recommends \
     linux-image-amd64 systemd-sysv dbus udev \
     cloud-guest-utils parted dosfstools e2fsprogs ntfs-3g exfatprogs rsync \
     grub2-common grub-pc-bin grub-efi-amd64-bin \
-    network-manager wpasupplicant wireless-tools rfkill pciutils iproute2 \
+    network-manager wpasupplicant rfkill pciutils iproute2 \
     bluez pulseaudio pulseaudio-module-bluetooth pulseaudio-utils alsa-utils \
+    libasound2-plugins libasound2-plugins:i386 libpulse0:i386 \
     firmware-misc-nonfree firmware-iwlwifi firmware-realtek firmware-brcm80211 firmware-atheros \
     xserver-xorg-core xserver-xorg-input-libinput xserver-xorg-video-fbdev \
-    xinit openbox x11-xkb-utils x11-xserver-utils fonts-dejavu-core \
+    xinit openbox x11-xkb-utils x11-xserver-utils x11-utils xcvt xauth fonts-dejavu-core \
+    libgl1-mesa-dri libglx-mesa0 libgl1 libegl-mesa0 libgbm1 \
+    libgl1-mesa-dri:i386 libglx-mesa0:i386 libgl1:i386 \
+    mesa-vulkan-drivers mesa-vulkan-drivers:i386 vulkan-tools mesa-utils fbset \
+    i965-va-driver intel-media-va-driver libva-drm2 libva-x11-2 \
     chromium chromium-l10n mpv \
-    v4l-utils python3-minimal curl ca-certificates gcc libc6-dev kbd
+    wine wine64 wine32 libfreetype6:i386 libgnutls30:i386 \
+    openjdk-17-jre \
+    p7zip-full unrar-free unzip zip bzip2 xz-utils zstd cabextract \
+    python3 python3-pil curl ca-certificates gcc libc6-dev
 
-# Preload Intel i915 GPU and USB storage drivers right inside initramfs!
+# Non-free RAR5 archivers (fallback to unrar-free if unavailable) + Steam installer
+apt-get install -y -qq --no-install-recommends unrar p7zip-rar || true
+# Steam installer (Debian Bookworm contrib — runs under non-root kosuser)
+apt-get install -y -qq --no-install-recommends steam-installer || true
+
+# Create dedicated non-root gaming user for Steam with direct 3D GPU & Audio group access
+if ! id -u kosuser >/dev/null 2>&1; then
+    useradd -m -s /bin/bash -G video,render,audio,input,plugdev,netdev kosuser || useradd -m -s /bin/bash -G video,audio,input,plugdev,netdev kosuser
+fi
+mkdir -p /home/kosuser
+chown -R kosuser:kosuser /home/kosuser
+
+# Preload Intel i915 3D GPU and USB storage drivers right inside initramfs!
 cat >> /etc/initramfs-tools/modules << 'MODS_EOF'
 i915
 drm_kms_helper
@@ -95,11 +119,15 @@ cp "/tmp/sing-box-${SING_VER}-linux-amd64/sing-box" "${MNT}/usr/local/bin/sing-b
 chmod +x "${MNT}/usr/local/bin/sing-box"
 rm -rf /tmp/sing-box.tar.gz "/tmp/sing-box-${SING_VER}-linux-amd64"
 
-echo "=== [5/7] Сборка оболочки KOS27 v16.1 (HP ProBook Fixed Graphics + Daily Driver) ==="
+echo "=== [5/7] Сборка оболочки KOS27 v18.3 (3D Intel HD 5500 + Steam + Wine + Java/TLauncher) ==="
 mkdir -p "${MNT}/usr/share/kos27/sounds" "${MNT}/var/lib/kos27/drive_c/Zagruzki" "${MNT}/tmp/kos_src"
+ln -sfn /var/lib/kos27/drive_c/Zagruzki "${MNT}/home/kosuser/Downloads"
 cp src/*.c src/*.h "${MNT}/tmp/kos_src/"
-cp assets/sounds/*.wav "${MNT}/usr/share/kos27/sounds/"
+cp assets/sounds/*.wav assets/sounds/*.m4a "${MNT}/usr/share/kos27/sounds/"
 cp scripts/kos27-init.sh         "${MNT}/usr/local/bin/kos27-init.sh"
+cp scripts/kos27-audio-init.sh   "${MNT}/usr/local/bin/kos27-audio-init.sh"
+cp scripts/kos27-xorg-prep.sh    "${MNT}/usr/local/bin/kos27-xorg-prep.sh"
+cp scripts/kos27-display.sh      "${MNT}/usr/local/bin/kos27-display.sh"
 cp scripts/kos27-vpn.py          "${MNT}/usr/local/bin/kos27-vpn.py"
 cp scripts/kos27-browser.sh      "${MNT}/usr/local/bin/kos27-browser.sh"
 cp scripts/kos27-xsession.sh     "${MNT}/usr/local/bin/kos27-xsession.sh"
@@ -107,6 +135,15 @@ cp scripts/kos27-autoresize.sh   "${MNT}/usr/local/bin/kos27-autoresize.sh"
 cp scripts/kos27-disks.sh        "${MNT}/usr/local/bin/kos27-disks.sh"
 cp scripts/kos27-install-disk.sh "${MNT}/usr/local/bin/kos27-install-disk.sh"
 cp scripts/kos27-video.sh        "${MNT}/usr/local/bin/kos27-video.sh"
+cp scripts/kos27-3dtest.sh       "${MNT}/usr/local/bin/kos27-3dtest.sh"
+cp scripts/kos27-wine.sh         "${MNT}/usr/local/bin/kos27-wine.sh"
+cp scripts/kos27-java.sh         "${MNT}/usr/local/bin/kos27-java.sh"
+cp scripts/kos27-steam.sh        "${MNT}/usr/local/bin/kos27-steam.sh"
+cp scripts/kos27-gameboost.sh    "${MNT}/usr/local/bin/kos27-gameboost.sh"
+cp scripts/kos27-archive.sh      "${MNT}/usr/local/bin/kos27-archive.sh"
+cp scripts/kos27-img2rgb.py      "${MNT}/usr/local/bin/kos27-img2rgb.py"
+cp scripts/kos27-file2txt.py     "${MNT}/usr/local/bin/kos27-file2txt.py"
+cp scripts/kos27-check.sh        "${MNT}/usr/local/bin/kos27-check.sh"
 chmod +x "${MNT}/usr/local/bin/"kos27-*
 
 chroot "${MNT}" /bin/bash -e << 'CHROOT_EOF'
@@ -116,14 +153,37 @@ rm -rf /tmp/kos_src
 apt-get purge -y -qq gcc libc6-dev && apt-get autoremove -y -qq
 CHROOT_EOF
 
-echo "=== [6/7] Тихий автозапуск KOS27 (0 следов Linux + надёжный tty1) ==="
+echo "=== [6/7] Тихий автозапуск KOS27 (0 следов Linux + RAM-кэш + 3D Xorg) ==="
 ROOT_UUID=$(blkid -s UUID -o value "${LOOP}p2")
 EFI_UUID=$(blkid -s UUID -o value "${LOOP}p1")
 cat > "${MNT}/etc/fstab" << EOF
-UUID=${ROOT_UUID} / ext4 errors=remount-ro 0 1
-UUID=${EFI_UUID} /boot/efi vfat umask=0077 0 2
+UUID=${ROOT_UUID} / ext4 noatime,nodiratime,commit=60,errors=remount-ro 0 1
+UUID=${EFI_UUID} /boot/efi vfat noatime,umask=0077 0 2
+tmpfs /tmp tmpfs defaults,nosuid,nodev,size=512M 0 0
+tmpfs /var/log tmpfs defaults,nosuid,nodev,noexec,size=64M 0 0
 EOF
 echo "kos27" > "${MNT}/etc/hostname"
+
+# OS-level speed tuning: RAM-only logs, fewer USB writes, disable useless Debian background timers
+mkdir -p "${MNT}/etc/systemd/journald.conf.d" "${MNT}/etc/sysctl.d"
+cat > "${MNT}/etc/systemd/journald.conf.d/kos27.conf" << 'EOF'
+[Journal]
+Storage=volatile
+RuntimeMaxUse=16M
+EOF
+
+cat > "${MNT}/etc/sysctl.d/99-kos27.conf" << 'EOF'
+kernel.nmi_watchdog=0
+vm.laptop_mode=5
+vm.swappiness=5
+vm.dirty_writeback_centisecs=6000
+vm.dirty_background_ratio=10
+vm.dirty_ratio=30
+EOF
+
+for svc in apt-daily.timer apt-daily-upgrade.timer e2scrub_all.timer e2scrub_reap.service dpkg-db-backup.timer man-db.timer systemd-networkd-wait-online.service; do
+    ln -sf /dev/null "${MNT}/etc/systemd/system/${svc}"
+done
 
 rm -f "${MNT}/etc/systemd/system/getty.target.wants/getty@tty1.service"
 ln -sf /dev/null "${MNT}/etc/systemd/system/getty@tty1.service"
@@ -151,7 +211,7 @@ WantedBy=multi-user.target
 EOF
 ln -sf /etc/systemd/system/kos27.service "${MNT}/etc/systemd/system/multi-user.target.wants/kos27.service"
 
-echo "=== [7/7] Установка загрузчика GRUB (Legacy BIOS + UEFI + Safe Graphics) ==="
+echo "=== [7/7] Установка загрузчика GRUB (Legacy BIOS + UEFI + Intel 3D / Safe Graphics) ==="
 VMLINUZ=$(basename "$(ls "${MNT}"/boot/vmlinuz-* | head -n 1)")
 INITRD=$(basename "$(ls "${MNT}"/boot/initrd.img-* | head -n 1)")
 
@@ -164,7 +224,7 @@ insmod ext2
 insmod fat
 insmod search_fs_uuid
 
-menuentry "KOS27 v16.1 (HP ProBook - Intel HD Graphics)" {
+menuentry "KOS27 v18.3 (HP ProBook - Intel HD 5500 3D Graphics)" {
     search --no-floppy --fs-uuid --set=root ${ROOT_UUID}
     if [ "\$grub_platform" = "efi" ]; then
         insmod efi_gop
@@ -173,11 +233,24 @@ menuentry "KOS27 v16.1 (HP ProBook - Intel HD Graphics)" {
     else
         set gfxpayload=text
     fi
-    linux /boot/${VMLINUZ} root=UUID=${ROOT_UUID} ro rootwait quiet loglevel=0 rd.udev.log_level=0 udev.log_priority=0 logo.nologo vt.global_cursor_default=0 consoleblank=0 systemd.show_status=false i915.modeset=1 i915.enable_psr=0 i915.enable_fbc=0 i915.enable_dc=0
+    linux /boot/${VMLINUZ} root=UUID=${ROOT_UUID} ro rootwait quiet loglevel=0 rd.udev.log_level=0 udev.log_priority=0 logo.nologo vt.global_cursor_default=0 consoleblank=0 systemd.show_status=false i915.modeset=1 i915.enable_rc6=1 i915.enable_psr=0 i915.enable_fbc=0 i915.enable_dc=0
     initrd /boot/${INITRD}
 }
 
-menuentry "KOS27 v16.1 (Safe Graphics / VESA-UEFI)" {
+menuentry "KOS27 v18.3 (External HDMI / VGA High-Res - Full HD / 2K / 4K)" {
+    search --no-floppy --fs-uuid --set=root ${ROOT_UUID}
+    if [ "\$grub_platform" = "efi" ]; then
+        insmod efi_gop
+        insmod efi_uga
+        set gfxpayload=keep
+    else
+        set gfxpayload=text
+    fi
+    linux /boot/${VMLINUZ} root=UUID=${ROOT_UUID} ro rootwait quiet loglevel=0 rd.udev.log_level=0 udev.log_priority=0 logo.nologo vt.global_cursor_default=0 consoleblank=0 systemd.show_status=false video=eDP-1:d i915.modeset=1 i915.enable_rc6=1 i915.enable_psr=0 i915.enable_fbc=0 i915.enable_dc=0
+    initrd /boot/${INITRD}
+}
+
+menuentry "KOS27 v18.3 (Safe Graphics / VESA-UEFI 2D)" {
     search --no-floppy --fs-uuid --set=root ${ROOT_UUID}
     insmod all_video
     set gfxpayload=1024x768x32,1024x768,auto
@@ -198,6 +271,11 @@ configfile (\$root)/boot/grub/grub.cfg
 EOF
 done
 
+# Free apt cache immediately so GitHub Actions runner has extra disk space for zipping!
+umount -lf "${MNT}/var/cache/apt/archives" 2>/dev/null || true
+rm -rf "${APT_CACHE}" 2>/dev/null || true
+
 sync
+df -h "${MNT}" || true
 ls -lh "${IMG_NAME}"
-echo "ГОТОВО! Образ ${IMG_NAME} (v16.1) успешно собран!"
+echo "ГОТОВО! Образ ${IMG_NAME} (v18.3 Ultra-Low-Power + BSOD + 3D + HDMI/VGA) успешно собран!"

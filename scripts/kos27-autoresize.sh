@@ -1,5 +1,6 @@
 #!/bin/sh
-# Silently expands KOS27 partition 2 & ext4 filesystem to fill ANY disk (64GB USB, 500GB HDD, 1TB/2TB SSD)!
+# Silently expands KOS27 partition 2 & ext4 ONCE when >256MB unallocated space exists (low I/O priority!)
+[ -f /var/lib/kos27/.disk_resized_ok ] && exit 0
 ROOT_DEV=$(findmnt -n -o SOURCE / 2>/dev/null)
 [ -b "${ROOT_DEV}" ] || exit 0
 case "${ROOT_DEV}" in
@@ -10,7 +11,9 @@ case "${ROOT_DEV}" in
 esac
 
 if command -v growpart >/dev/null 2>&1; then
-    growpart "${DISK}" "${PART}" >/dev/null 2>&1 || true
+    ionice -c 3 nice -n 19 growpart "${DISK}" "${PART}" >/dev/null 2>&1 || true
 fi
 partprobe "${DISK}" >/dev/null 2>&1 || true
-resize2fs "${ROOT_DEV}" >/dev/null 2>&1 || true
+ionice -c 3 nice -n 19 resize2fs "${ROOT_DEV}" >/dev/null 2>&1 || true
+mkdir -p /var/lib/kos27
+touch /var/lib/kos27/.disk_resized_ok 2>/dev/null || true

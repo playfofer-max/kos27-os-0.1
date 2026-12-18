@@ -1,8 +1,6 @@
 #!/bin/sh
 # Auto-mounts external USB flash drives & secondary HDD/SSD partitions (NTFS/exFAT/FAT32/ext4) as D:, E:, F:, G:
 CMD="${1:-scan}"
-ROOT_DEV=$(findmnt -n -o SOURCE / 2>/dev/null)
-ROOT_BASE=$(lsblk -no PKNAME "${ROOT_DEV}" 2>/dev/null | head -n 1)
 
 if [ "${CMD}" = "eject" ] && [ -n "${2:-}" ]; then
     sync
@@ -11,37 +9,86 @@ if [ "${CMD}" = "eject" ] && [ -n "${2:-}" ]; then
     exit 0
 fi
 
-mkdir -p /media/kos27
-LETTERS="D E F G"
-idx=0
+python3 - << 'PYEOF'
+import json, os, subprocess
 
-lsblk -rnb -o NAME,TYPE,SIZE,FSTYPE,LABEL,MOUNTPOINT 2>/dev/null | while read -r name type size fstype label mnt; do
-    [ "${type}" = "part" ] || continue
-    [ -n "${fstype}" ] || continue
-    [ "${fstype}" = "swap" ] && continue
-    dev="/dev/${name}"
-    [ "${dev}" = "${ROOT_DEV}" ] && continue
-    pk=$(lsblk -no PKNAME "${dev}" 2>/dev/null | head -n 1)
-    # Skip EFI partition on the boot disk
-    [ "${pk}" = "${ROOT_BASE}" ] && [ "${fstype}" = "vfat" ] && [ "${size}" -lt 200000000 ] && continue
+def run(cmd):
+    try:
+        return subprocess.check_output(cmd, stderr=subprocess.DEVNULL, text=True).strip()
+    except Exception:
+        return ""
 
-    idx=$((idx + 1))
-    [ "${idx}" -gt 4 ] && break
-    letter=$(echo "${LETTERS}" | awk -v i="${idx}" '{print $i}')
-    target="/media/kos27/${letter}"
-    if [ -z "${mnt}" ]; then
-        mkdir -p "${target}"
-        if [ "${fstype}" = "ntfs" ]; then
-            ntfs-3g -o rw,utf8 "${dev}" "${target}" >/dev/null 2>&1 || mount -o ro "${dev}" "${target}" >/dev/null 2>&1 || continue
-        elif [ "${fstype}" = "vfat" ] || [ "${fstype}" = "exfat" ]; then
-            mount -o rw,iocharset=utf8 "${dev}" "${target}" >/dev/null 2>&1 || mount "${dev}" "${target}" >/dev/null 2>&1 || continue
-        else
-            mount "${dev}" "${target}" >/dev/null 2>&1 || continue
-        fi
-        mnt="${target}"
-    fi
-    size_mb=$((size / 1048576))
-    clean_lbl=$(printf '%s' "${label}" | sed 's/\\x20/ /g')
-    [ -z "${clean_lbl}" ] && clean_lbl="Диск_${letter}"
-    echo "${letter}|${dev}|${mnt}|${size_mb}|${clean_lbl}"
-done
+root_dev = run(["findmnt", "-n", "-o", "SOURCE", "/"])
+root_base = run(["lsblk", "-no", "PKNAME", root_dev]) if root_dev else ""
+
+raw = run(["lsblk", "-J", "-b", "-o", "NAME,TYPE,SIZE,FSTYPE,LABEL,MOUNTPOINT,PKNAME"])
+if not raw:
+    raise SystemExit(0)
+
+try:
+    data = json.loads(raw)
+except Exception:
+    raise SystemExit(0)
+
+def iter_parts(nodes, parent_name=""):
+    for n in nodes or []:
+        t = n.get("type")
+        name = n.get("name") or ""
+        pk = n.get("pkname") or parent_name
+        if t == "part":
+            yield n, pk
+        if n.get("children"):
+            yield from iter_parts(n["children"], name)
+
+os.makedirs("/media/kos27", exist_ok=True)
+letters = ["D", "E", "F", "G"]
+idx = 0
+
+for node, pk in iter_parts(data.get("blockdevices", [])):
+    fstype = (node.get("fstype") or "").strip().lower()
+    if not fstype or fstype == "swap":
+        continue
+    name = node.get("name") or ""
+    if not name:
+        continue
+    dev = f"/dev/{name}"
+    if dev == root_dev:
+        continue
+    try:
+        size = int(node.get("size") or 0)
+    except Exception:
+        size = 0
+    # Skip EFI System Partition on boot disk
+    if pk and pk == root_base and fstype == "vfat" and size < 268435456:
+        continue
+
+    if idx >= len(letters):
+        break
+    letter = letters[idx]
+    mnt = (node.get("mountpoint") or "").strip()
+    if not mnt:
+        target = f"/media/kos27/{letter}"
+        os.makedirs(target, exist_ok=True)
+        mounted = False
+        if fstype == "ntfs":
+            for cmd in (["ntfs-3g", "-o", "rw,utf8", dev, target], ["mount", "-o", "ro", dev, target]):
+                if subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
+                    mounted = True
+                    break
+        elif fstype in ("vfat", "exfat"):
+            for cmd in (["mount", "-o", "rw,iocharset=utf8", dev, target], ["mount", dev, target]):
+                if subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
+                    mounted = True
+                    break
+        else:
+            if subprocess.run(["mount", dev, target], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
+                mounted = True
+        if not mounted:
+            continue
+        mnt = target
+
+    idx += 1
+    size_mb = size // 1048576
+    lbl = (node.get("label") or "").replace("|", " ").strip() or f"Диск_{letter}"
+    print(f"{letter}|{dev}|{mnt}|{size_mb}|{lbl}")
+PYEOF

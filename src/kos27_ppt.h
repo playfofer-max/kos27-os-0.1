@@ -41,7 +41,7 @@ static void ppt_save_file(void) {
         fprintf(fp, "SLIDE %u %u\n", g_ppt.slides[i].theme, g_ppt.slides[i].layout);
         for (int k = 0; k < PPT_FIELDS; k++) fprintf(fp, "%s\n", g_ppt.slides[i].f[k]);
     }
-    fclose(fp); sync();
+    fflush(fp); fdatasync(fileno(fp)); fclose(fp);
     strcpy(g_ppt.status, "\321\356\365\360\340\355\345\355\356 \355\340 \344\350\361\352: C:\\Prezentaciya.kpt");
     play_sound_async("ding");
 }
@@ -51,7 +51,8 @@ static int ppt_load_file(void) {
     FILE* fp = fopen(p, "r"); if (!fp) return 0;
     int cnt = 0;
     if (fscanf(fp, "KPT1 %d\n", &cnt) != 1 || cnt < 1 || cnt > PPT_MAX_SLIDES) { fclose(fp); return 0; }
-    memset(&g_ppt, 0, sizeof(g_ppt)); g_ppt.inited = 1; g_ppt.cnt = cnt;
+    memset(&g_ppt, 0, sizeof(g_ppt)); g_ppt.inited = 1;
+    int loaded = 0;
     for (int i = 0; i < cnt; i++) {
         unsigned th = 0, ly = 1;
         if (fscanf(fp, "SLIDE %u %u\n", &th, &ly) != 2) break;
@@ -61,8 +62,11 @@ static int ppt_load_file(void) {
             size_t l = strlen(g_ppt.slides[i].f[k]);
             while (l > 0 && (g_ppt.slides[i].f[k][l-1]=='\n'||g_ppt.slides[i].f[k][l-1]=='\r')) g_ppt.slides[i].f[k][--l] = 0;
         }
+        loaded++;
     }
     fclose(fp);
+    if (loaded == 0) return 0;
+    g_ppt.cnt = loaded;
     strcpy(g_ppt.status, "\307\340\343\360\363\346\345\355\340 \357\360\345\347\345\355\362\340\366\350\377 C:\\Prezentaciya.kpt");
     return 1;
 }

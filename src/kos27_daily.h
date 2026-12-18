@@ -76,8 +76,19 @@ static void sys_poll_stats(void) {
         }
         fclose(fc);
     }
-    /* CPU Temperature */
-    long tmc = read_sysfs_long("/sys/class/thermal/thermal_zone0/temp", -1);
+    /* CPU Temperature (prefer x86_pkg_temp on Intel Core i5-5200U, fallback to zone0) */
+    long tmc = -1;
+    for (int z = 0; z < 8; z++) {
+        char tp[96], ty[32];
+        snprintf(tp, sizeof(tp), "/sys/class/thermal/thermal_zone%d/type", z);
+        read_sysfs_str(tp, ty, sizeof(ty));
+        if (strcmp(ty, "x86_pkg_temp") == 0) {
+            snprintf(tp, sizeof(tp), "/sys/class/thermal/thermal_zone%d/temp", z);
+            tmc = read_sysfs_long(tp, -1);
+            break;
+        }
+    }
+    if (tmc < 0) tmc = read_sysfs_long("/sys/class/thermal/thermal_zone0/temp", -1);
     if (tmc > 1000) g_sys.cpu_temp_c = (int)(tmc / 1000L);
     else if (tmc > 0) g_sys.cpu_temp_c = (int)tmc;
     else g_sys.cpu_temp_c = 0;
@@ -93,11 +104,45 @@ typedef struct {
     uint64_t size_mb;
 } ExtDrive;
 
+static pthread_mutex_t g_ext_mtx = PTHREAD_MUTEX_INITIALIZER;
 static ExtDrive g_ext_drives[EXT_MAX_DRIVES];
 static int      g_ext_cnt = 0;
+static int      g_ext_scanning = 0;
+
+static void* ext_drives_scan_thread(void* arg) {
+    (void)arg;
+    ExtDrive tmp[EXT_MAX_DRIVES];
+    int cnt = 0;
+    memset(tmp, 0, sizeof(tmp));
+    FILE* fp = popen("/usr/local/bin/kos27-disks.sh scan 2>/dev/null", "r");
+    if (fp) {
+        char ln[256];
+        while (fgets(ln, sizeof(ln), fp) && cnt < EXT_MAX_DRIVES) {
+            size_t l = strlen(ln); while (l > 0 && (ln[l-1]=='\n'||ln[l-1]=='\r')) ln[--l]=0;
+            char* p1 = strchr(ln, '|'); if (!p1) continue; *p1++ = 0;
+            char* p2 = strchr(p1, '|'); if (!p2) continue; *p2++ = 0;
+            char* p3 = strchr(p2, '|'); if (!p3) continue; *p3++ = 0;
+            char* p4 = strchr(p3, '|'); if (!p4) continue; *p4++ = 0;
+            ExtDrive* d = &tmp[cnt++];
+            d->letter = ln[0] ? ln[0] : (char)('D' + cnt - 1);
+            snprintf(d->dev, sizeof(d->dev), "%.30s", p1);
+            snprintf(d->mount, sizeof(d->mount), "%.62s", p2);
+            d->size_mb = (uint64_t)strtoull(p3, NULL, 10);
+            utf8_to_cp1251(p4[0] ? p4 : "\304\350\361\352", d->label, sizeof(d->label));
+        }
+        pclose(fp);
+    }
+    pthread_mutex_lock(&g_ext_mtx);
+    memcpy(g_ext_drives, tmp, sizeof(tmp));
+    g_ext_cnt = cnt;
+    g_ext_scanning = 0;
+    kos_request_redraw();
+    pthread_mutex_unlock(&g_ext_mtx);
+    return NULL;
+}
 
 static void ext_drives_scan(void) {
-    g_ext_cnt = 0;
+    pthread_mutex_lock(&g_ext_mtx);
     if (g_headless) {
         g_ext_cnt = 1;
         g_ext_drives[0].letter = 'D';
@@ -105,39 +150,54 @@ static void ext_drives_scan(void) {
         strcpy(g_ext_drives[0].mount, KOS_DRIVE_C);
         strcpy(g_ext_drives[0].label, "USB_500GB");
         g_ext_drives[0].size_mb = 500 * 1024ULL;
+        pthread_mutex_unlock(&g_ext_mtx);
         return;
     }
-    FILE* fp = popen("/usr/local/bin/kos27-disks.sh scan 2>/dev/null", "r");
-    if (!fp) return;
-    char ln[256];
-    while (fgets(ln, sizeof(ln), fp) && g_ext_cnt < EXT_MAX_DRIVES) {
-        size_t l = strlen(ln); while (l > 0 && (ln[l-1]=='\n'||ln[l-1]=='\r')) ln[--l]=0;
-        /* Format: LETTER|DEV|MOUNT|SIZE_MB|LABEL */
-        char* p1 = strchr(ln, '|'); if (!p1) continue; *p1++ = 0;
-        char* p2 = strchr(p1, '|'); if (!p2) continue; *p2++ = 0;
-        char* p3 = strchr(p2, '|'); if (!p3) continue; *p3++ = 0;
-        char* p4 = strchr(p3, '|'); if (!p4) continue; *p4++ = 0;
-        ExtDrive* d = &g_ext_drives[g_ext_cnt++];
-        d->letter = ln[0] ? ln[0] : (char)('D' + g_ext_cnt - 1);
-        snprintf(d->dev, sizeof(d->dev), "%.30s", p1);
-        snprintf(d->mount, sizeof(d->mount), "%.62s", p2);
-        d->size_mb = (uint64_t)strtoull(p3, NULL, 10);
-        utf8_to_cp1251(p4[0] ? p4 : "\304\350\361\352", d->label, sizeof(d->label));
-    }
-    pclose(fp);
+    if (g_ext_scanning) { pthread_mutex_unlock(&g_ext_mtx); return; }
+    g_ext_scanning = 1;
+    pthread_mutex_unlock(&g_ext_mtx);
+    pthread_t th;
+    if (pthread_create(&th, NULL, ext_drives_scan_thread, NULL) == 0) pthread_detach(th);
+    else { pthread_mutex_lock(&g_ext_mtx); g_ext_scanning = 0; pthread_mutex_unlock(&g_ext_mtx); }
 }
 
-static void ext_drive_eject(int idx) {
-    if (idx < 0 || idx >= g_ext_cnt) return;
-    if (!g_headless) {
-        char cmd[160];
-        snprintf(cmd, sizeof(cmd), "/usr/local/bin/kos27-disks.sh eject '%s' >/dev/null 2>&1", g_ext_drives[idx].mount);
-        (void)system(cmd);
+typedef struct { char mount[64]; char letter; } EjectArgs;
+static void* ext_eject_thread(void* varg) {
+    EjectArgs* a = (EjectArgs*)varg;
+    pid_t pid = fork();
+    if (pid == 0) {
+        int dn = open("/dev/null", O_RDWR); if (dn >= 0) { dup2(dn,0); dup2(dn,1); dup2(dn,2); close(dn); }
+        execl("/usr/local/bin/kos27-disks.sh", "kos27-disks.sh", "eject", a->mount, (char*)NULL);
+        _exit(127);
+    } else if (pid > 0) {
+        int st = 0; waitpid(pid, &st, 0);
     }
-    char msg[80]; snprintf(msg, sizeof(msg), "\304\350\361\352 %c: \341\345\347\356\357\340\361\355\356 \350\347\342\353\345\367\270\355.", g_ext_drives[idx].letter);
+    char msg[80]; snprintf(msg, sizeof(msg), "\304\350\361\352 %c: \341\345\347\356\357\340\361\355\356 \350\347\342\353\345\367\270\355.", a->letter);
+    free(a);
     show_toast(msg, 3);
     play_sound_async("ding");
     ext_drives_scan();
+    return NULL;
+}
+
+static void ext_drive_eject(int idx) {
+    pthread_mutex_lock(&g_ext_mtx);
+    if (idx < 0 || idx >= g_ext_cnt) { pthread_mutex_unlock(&g_ext_mtx); return; }
+    if (g_headless) {
+        char lt = g_ext_drives[idx].letter;
+        pthread_mutex_unlock(&g_ext_mtx);
+        char msg[80]; snprintf(msg, sizeof(msg), "\304\350\361\352 %c: \341\345\347\356\357\340\361\355\356 \350\347\342\353\345\367\270\355.", lt);
+        show_toast(msg, 3); play_sound_async("ding");
+        return;
+    }
+    EjectArgs* a = (EjectArgs*)calloc(1, sizeof(EjectArgs));
+    if (!a) { pthread_mutex_unlock(&g_ext_mtx); return; }
+    snprintf(a->mount, sizeof(a->mount), "%.62s", g_ext_drives[idx].mount);
+    a->letter = g_ext_drives[idx].letter;
+    pthread_mutex_unlock(&g_ext_mtx);
+    pthread_t th;
+    if (pthread_create(&th, NULL, ext_eject_thread, a) == 0) pthread_detach(th);
+    else free(a);
 }
 
 /* ---------------- 3. Real Trash (\312\356\360\347\350\355\340) ---------------- */
@@ -161,12 +221,19 @@ static void trash_refresh(void) {
 static int trash_move_file(const char* src_path, const char* base_name) {
     mkdir(KOS_TRASH_DIR, 0755);
     char dst[256]; snprintf(dst, sizeof(dst), "%s/%.50s", KOS_TRASH_DIR, base_name);
-    if (rename(src_path, dst) == 0) { sync(); trash_refresh(); return 1; }
+    if (rename(src_path, dst) == 0) { trash_refresh(); return 1; }
     /* Cross-filesystem fallback (e.g. from D: USB stick -> copy & unlink) */
     FILE* fi = fopen(src_path, "rb"); if (!fi) return 0;
     FILE* fo = fopen(dst, "wb"); if (!fo) { fclose(fi); return 0; }
-    char buf[8192]; size_t n; while ((n = fread(buf, 1, sizeof(buf), fi)) > 0) fwrite(buf, 1, n, fo);
-    fclose(fi); fclose(fo); unlink(src_path); sync(); trash_refresh(); return 1;
+    char buf[8192]; size_t n; int ok = 1;
+    while ((n = fread(buf, 1, sizeof(buf), fi)) > 0) {
+        if (fwrite(buf, 1, n, fo) != n) { ok = 0; break; }
+    }
+    if (ferror(fi)) ok = 0;
+    fclose(fi);
+    if (fflush(fo) != 0 || fclose(fo) != 0) ok = 0;
+    if (!ok) { unlink(dst); return 0; }
+    unlink(src_path); trash_refresh(); return 1;
 }
 
 static void trash_restore_sel(void) {
@@ -175,7 +242,7 @@ static void trash_restore_sel(void) {
     snprintf(src, sizeof(src), "%s/%s", KOS_TRASH_DIR, g_trash_items[g_trash_sel]);
     snprintf(dst, sizeof(dst), "%s/%s", KOS_DRIVE_C, g_trash_items[g_trash_sel]);
     if (rename(src, dst) == 0) {
-        sync(); snprintf(g_trash_status, sizeof(g_trash_status), "\302\356\361\361\362\340\355\356\342\353\345\355\356 \342 C:\\%.40s", g_trash_items[g_trash_sel]);
+        snprintf(g_trash_status, sizeof(g_trash_status), "\302\356\361\361\362\340\355\356\342\353\345\355\356 \342 C:\\%.40s", g_trash_items[g_trash_sel]);
         trash_refresh(); play_sound_async("ding");
     }
 }
@@ -183,7 +250,7 @@ static void trash_restore_sel(void) {
 static void trash_delete_sel(void) {
     if (g_trash_cnt <= 0 || g_trash_sel >= g_trash_cnt) return;
     char src[256]; snprintf(src, sizeof(src), "%s/%s", KOS_TRASH_DIR, g_trash_items[g_trash_sel]);
-    unlink(src); sync(); strcpy(g_trash_status, "\324\340\351\353 \363\344\340\353\270\355 \341\345\347\342\356\347\342\360\340\362\355\356."); trash_refresh(); play_sound_async("click");
+    unlink(src); strcpy(g_trash_status, "\324\340\351\353 \363\344\340\353\270\355 \341\345\347\342\356\347\342\360\340\362\355\356."); trash_refresh(); play_sound_async("click");
 }
 
 static void trash_empty_all(void) {
@@ -191,7 +258,7 @@ static void trash_empty_all(void) {
         char src[256]; snprintf(src, sizeof(src), "%s/%.50s", KOS_TRASH_DIR, g_trash_items[i]);
         unlink(src);
     }
-    sync(); trash_refresh(); strcpy(g_trash_status, "\312\356\360\347\350\355\340 \357\356\353\355\356\361\362\374\376 \356\367\350\371\345\355\340."); play_sound_async("ding");
+    trash_refresh(); strcpy(g_trash_status, "\312\356\360\347\350\355\340 \357\356\353\355\356\361\362\374\376 \356\367\350\371\345\355\340."); play_sound_async("ding");
 }
 
 /* ---------------- 4. Media Player (MP3 / WAV / OGG / FLAC / MP4 / MKV via mpv) ---------------- */
@@ -205,14 +272,20 @@ static char  g_med_status[88] = "\302\373\341\345\360\350\362\345 \354\363\347\3
 static int is_audio_ext(const char* fn) {
     size_t l = strlen(fn); if (l < 5) return 0;
     const char* e = fn + l - 4;
-    if (strcasecmp(e,".mp3")==0 || strcasecmp(e,".wav")==0 || strcasecmp(e,".ogg")==0 || strcasecmp(e,".m4a")==0) return 1;
-    if (l >= 6 && strcasecmp(fn + l - 5, ".flac") == 0) return 1;
+    if (strcasecmp(e,".mp3")==0 || strcasecmp(e,".wav")==0 || strcasecmp(e,".ogg")==0 ||
+        strcasecmp(e,".m4a")==0 || strcasecmp(e,".aac")==0 || strcasecmp(e,".wma")==0) return 1;
+    if (l >= 6 && (strcasecmp(fn + l - 5, ".flac") == 0 || strcasecmp(fn + l - 5, ".opus") == 0)) return 1;
     return 0;
 }
 static int is_video_ext(const char* fn) {
-    size_t l = strlen(fn); if (l < 5) return 0;
+    size_t l = strlen(fn); if (l < 4) return 0;
+    if (l >= 4 && strcasecmp(fn + l - 3, ".ts") == 0) return 1;
+    if (l < 5) return 0;
     const char* e = fn + l - 4;
-    return (strcasecmp(e,".mp4")==0 || strcasecmp(e,".mkv")==0 || strcasecmp(e,".avi")==0 || strcasecmp(e,".mov")==0 || (l>=6 && strcasecmp(fn+l-5,".webm")==0));
+    return (strcasecmp(e,".mp4")==0 || strcasecmp(e,".mkv")==0 || strcasecmp(e,".avi")==0 ||
+            strcasecmp(e,".mov")==0 || strcasecmp(e,".wmv")==0 || strcasecmp(e,".flv")==0 ||
+            strcasecmp(e,".m4v")==0 || strcasecmp(e,".3gp")==0 ||
+            (l>=6 && strcasecmp(fn+l-5,".webm")==0));
 }
 
 static void media_scan_dir(const char* dir) {
@@ -235,7 +308,9 @@ static void media_refresh(void) {
     media_scan_dir(KOS_DRIVE_C);
     char dl[180]; snprintf(dl, sizeof(dl), "%s/Zagruzki", KOS_DRIVE_C);
     media_scan_dir(dl);
+    pthread_mutex_lock(&g_ext_mtx);
     for (int i = 0; i < g_ext_cnt && g_med_cnt < MED_MAX; i++) media_scan_dir(g_ext_drives[i].mount);
+    pthread_mutex_unlock(&g_ext_mtx);
     /* Also include built-in demo studio sounds so player is immediately testable! */
     if (g_med_cnt == 0) {
         snprintf(g_med_list[0].name, 52, "\317\360\350\342\345\362\361\362\342\350\345 KOS27 (startup.wav)");
@@ -282,6 +357,23 @@ static void media_play_selected(void) {
     snprintf(g_med_status, sizeof(g_med_status), "\310\343\360\340\345\362: %.56s", t->name);
 }
 
+static void media_play_direct(const char* full_path, const char* display_name) {
+    if (!full_path || !full_path[0]) return;
+    media_stop();
+    if (!g_headless) {
+        pid_t pid = fork();
+        if (pid == 0) {
+            int dn = open("/dev/null", O_RDWR); if (dn>=0){dup2(dn,0);dup2(dn,1);dup2(dn,2);close(dn);}
+            execlp("mpv", "mpv", "--no-video", "--really-quiet", full_path, (char*)NULL);
+            execlp("aplay", "aplay", "-q", full_path, (char*)NULL);
+            _exit(127);
+        }
+        g_med_pid = pid;
+    }
+    g_med_playing = 1;
+    snprintf(g_med_status, sizeof(g_med_status), "\310\343\360\340\345\362: %.56s", display_name ? display_name : full_path);
+}
+
 /* ---------------- 5. Internal HDD/SSD Installer (Supports 500 GB / 1 TB / 2 TB Disks!) ---------------- */
 #define INST_MAX_DISKS 6
 typedef struct { char dev[32], model[44]; uint64_t size_mb; } PhysDisk;
@@ -290,49 +382,87 @@ static PhysDisk g_inst_disks[INST_MAX_DISKS];
 static int  g_inst_cnt = 0, g_inst_sel = 0, g_inst_confirm = 0, g_inst_busy = 0, g_inst_done = 0;
 static char g_inst_status[96] = "\302\373\341\345\360\350\362\345 \342\355\363\362\360\345\355\355\350\351 \346\270\361\362\352\350\351 \344\350\361\352 (\355\340\357\360\350\354\345\360 500 \303\301) \344\353\377 \363\361\362\340\355\356\342\352\350 KOS27.";
 
-static void inst_scan_disks(void) {
-    pthread_mutex_lock(&g_inst_mtx);
-    g_inst_cnt = 0; g_inst_sel = 0; g_inst_confirm = 0; g_inst_done = 0;
-    if (g_headless) {
-        g_inst_cnt = 1;
-        strcpy(g_inst_disks[0].dev, "/dev/sda");
-        strcpy(g_inst_disks[0].model, "WDC WD5000LPVX (SATA HDD)");
-        g_inst_disks[0].size_mb = 500 * 1024ULL;
-        pthread_mutex_unlock(&g_inst_mtx);
-        return;
-    }
+static int g_inst_scanning = 0;
+
+static void* inst_scan_thread(void* arg) {
+    (void)arg;
+    PhysDisk tmp[INST_MAX_DISKS];
+    int cnt = 0;
+    memset(tmp, 0, sizeof(tmp));
     FILE* fp = popen("/usr/local/bin/kos27-install-disk.sh list 2>/dev/null", "r");
     if (fp) {
         char ln[256];
-        while (fgets(ln, sizeof(ln), fp) && g_inst_cnt < INST_MAX_DISKS) {
+        while (fgets(ln, sizeof(ln), fp) && cnt < INST_MAX_DISKS) {
             size_t l = strlen(ln); while (l > 0 && (ln[l-1]=='\n'||ln[l-1]=='\r')) ln[--l]=0;
             char* p1 = strchr(ln, '|'); if (!p1) continue; *p1++ = 0;
             char* p2 = strchr(p1, '|'); if (!p2) continue; *p2++ = 0;
-            PhysDisk* d = &g_inst_disks[g_inst_cnt++];
+            PhysDisk* d = &tmp[cnt++];
             snprintf(d->dev, sizeof(d->dev), "%.30s", ln);
             d->size_mb = (uint64_t)strtoull(p1, NULL, 10);
             utf8_to_cp1251(p2[0] ? p2 : "\306\270\361\362\352\350\351 \344\350\361\352", d->model, sizeof(d->model));
         }
         pclose(fp);
     }
+    pthread_mutex_lock(&g_inst_mtx);
+    memcpy(g_inst_disks, tmp, sizeof(tmp));
+    g_inst_cnt = cnt; g_inst_sel = 0; g_inst_confirm = 0; g_inst_done = 0; g_inst_scanning = 0;
     if (g_inst_cnt == 0) strcpy(g_inst_status, "\304\360\363\343\350\345 \346\270\361\362\352\350\345 \344\350\361\352\350 \355\345 \355\340\351\344\345\355\373 (\361\350\361\362\345\354\340 \363\346\345 \355\340 \345\344\350\355\361\362\342\345\355\355\356\354 \344\350\361\352\345).");
     else strcpy(g_inst_status, "\302\373\341\345\360\350\362\345 \344\350\361\352 (\344\356 500 \303\301 / 2 \322\301) - \342\361\345 \344\340\355\355\373\345 \355\340 \342\373\341\360\340\355\355\356\354 \344\350\361\352\345 \341\363\344\363\362 \363\344\340\353\345\355\373!");
+    kos_request_redraw();
     pthread_mutex_unlock(&g_inst_mtx);
+    return NULL;
+}
+
+static void inst_scan_disks(void) {
+    pthread_mutex_lock(&g_inst_mtx);
+    if (g_headless) {
+        g_inst_cnt = 1; g_inst_sel = 0; g_inst_confirm = 0; g_inst_done = 0;
+        strcpy(g_inst_disks[0].dev, "/dev/sda");
+        strcpy(g_inst_disks[0].model, "WDC WD5000LPVX (SATA HDD)");
+        g_inst_disks[0].size_mb = 500 * 1024ULL;
+        pthread_mutex_unlock(&g_inst_mtx);
+        return;
+    }
+    if (g_inst_scanning || g_inst_busy) { pthread_mutex_unlock(&g_inst_mtx); return; }
+    g_inst_scanning = 1;
+    strcpy(g_inst_status, "\317\356\350\361\352 \342\355\363\362\360\345\355\355\350\365 \344\350\361\352\356\342...");
+    pthread_mutex_unlock(&g_inst_mtx);
+    pthread_t th;
+    if (pthread_create(&th, NULL, inst_scan_thread, NULL) == 0) pthread_detach(th);
+    else { pthread_mutex_lock(&g_inst_mtx); g_inst_scanning = 0; pthread_mutex_unlock(&g_inst_mtx); }
 }
 
 static void* inst_run_thread(void* varg) {
     char* dev = (char*)varg;
-    int ok = 1; char out[160] = "OK";
+    int ok = 0; char out[160] = "OK";
     if (!g_headless) {
-        char cmd[200]; snprintf(cmd, sizeof(cmd), "/usr/local/bin/kos27-install-disk.sh install '%s' 2>&1 | tail -n 1", dev);
-        FILE* fp = popen(cmd, "r");
-        if (fp) {
-            out[0] = 0;
-            if (fgets(out, sizeof(out), fp)) { size_t l = strlen(out); while (l>0&&(out[l-1]=='\n'||out[l-1]=='\r')) out[--l]=0; }
-            int rc = pclose(fp);
-            ok = (rc == 0);
-        } else ok = 0;
-    } else usleep(40000);
+        int pfd[2];
+        if (pipe(pfd) == 0) {
+            pid_t pid = fork();
+            if (pid == 0) {
+                close(pfd[0]); dup2(pfd[1], 1); dup2(pfd[1], 2); close(pfd[1]);
+                execl("/usr/local/bin/kos27-install-disk.sh", "kos27-install-disk.sh", "install", dev, (char*)NULL);
+                _exit(127);
+            } else if (pid > 0) {
+                close(pfd[1]);
+                FILE* fp = fdopen(pfd[0], "r");
+                out[0] = 0;
+                if (fp) {
+                    char ln[160];
+                    while (fgets(ln, sizeof(ln), fp)) {
+                        size_t l = strlen(ln);
+                        while (l > 0 && (ln[l-1] == '\n' || ln[l-1] == '\r')) ln[--l] = 0;
+                        if (l > 0) snprintf(out, sizeof(out), "%.156s", ln);
+                    }
+                    fclose(fp);
+                } else close(pfd[0]);
+                int st = 0;
+                if (waitpid(pid, &st, 0) > 0 && WIFEXITED(st) && WEXITSTATUS(st) == 0 && strcmp(out, "OK") == 0) ok = 1;
+            } else {
+                close(pfd[0]); close(pfd[1]);
+            }
+        }
+    } else { usleep(40000); ok = 1; }
     free(dev);
     pthread_mutex_lock(&g_inst_mtx);
     g_inst_busy = 0; g_inst_confirm = 0;
@@ -345,7 +475,7 @@ static void* inst_run_thread(void* varg) {
         snprintf(g_inst_status, sizeof(g_inst_status), "\316\370\350\341\352\340 \363\361\362\340\355\356\342\352\350: %.72s", cp[0] ? cp : "\361\341\356\351 \347\340\357\350\361\350");
         play_sound_async("error");
     }
-    g_need_redraw = 1;
+    kos_request_redraw();
     pthread_mutex_unlock(&g_inst_mtx);
     return NULL;
 }
@@ -357,13 +487,15 @@ static void inst_start_install(void) {
         g_inst_confirm = 1;
         snprintf(g_inst_status, sizeof(g_inst_status), "\302\315\310\314\300\315\310\305! \315\340\346\354\350\362\345 \345\371\270 \360\340\347, \367\362\356\341\373 \361\362\345\360\345\362\374 %s \350 \363\361\362\340\355\356\342\350\362\374 KOS27!", g_inst_disks[g_inst_sel].dev);
         pthread_mutex_unlock(&g_inst_mtx);
-        play_sound_async("error"); g_need_redraw = 1; return;
+        play_sound_async("error"); kos_request_redraw(); return;
     }
     g_inst_busy = 1;
     strcpy(g_inst_status, "\310\344\270\362 \363\361\362\340\355\356\342\352\340 KOS27 \355\340 \342\345\361\374 \344\350\361\352 (2-4 \354\350\355)... \315\345 \342\373\352\353\376\367\340\351\362\345 \355\356\363\362\341\363\352!");
     char* dev = strdup(g_inst_disks[g_inst_sel].dev);
     pthread_mutex_unlock(&g_inst_mtx);
-    pthread_t th; pthread_create(&th, NULL, inst_run_thread, dev); pthread_detach(th);
+    pthread_t th;
+    if (pthread_create(&th, NULL, inst_run_thread, dev) == 0) pthread_detach(th);
+    else { free(dev); pthread_mutex_lock(&g_inst_mtx); g_inst_busy = 0; pthread_mutex_unlock(&g_inst_mtx); }
 }
 
 #endif

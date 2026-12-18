@@ -79,7 +79,7 @@ static void* bt_scan_thread(void* arg) {
     if (cnt > 0 && conn) snprintf(g_bt_status, sizeof(g_bt_status), "\317\356\344\352\353\376\367\345\355\356: %.42s", cname);
     else if (cnt > 0) snprintf(g_bt_status, sizeof(g_bt_status), "\315\340\351\344\345\355\356 \363\361\362\360\356\351\361\362\342: %d. \302\373\341\345\360\350\362\345 \350 \355\340\346\354\350\362\345 \253\317\356\344\352\353\376\367\350\362\374\273.", cnt);
     else strcpy(g_bt_status, "\323\361\362\360\356\351\361\362\342\340 \355\345 \355\340\351\344\345\355\373. \302\352\353\376\367\350\362\345 \360\345\346\350\354 \357\356\350\361\352\340 \355\340 \355\340\363\370\355\350\352\340\365/\354\373\370\352\345.");
-    g_bt_busy = 0; g_need_redraw = 1;
+    g_bt_busy = 0; kos_request_redraw();
     pthread_mutex_unlock(&g_bt_mtx);
     return NULL;
 }
@@ -89,7 +89,13 @@ typedef struct { char mac[24]; int action; /* 0=connect, 1=disconnect, 2=remove 
 static void* bt_op_thread(void* varg) {
     BtOpArgs* a = (BtOpArgs*)varg;
     int ok = 1;
-    if (!g_headless) {
+    int mac_ok = 1;
+    for (int k = 0; a->mac[k]; k++) {
+        char ch = a->mac[k];
+        if (!((ch >= '0' && ch <= '9') || (ch >= 'A' && ch <= 'F') || (ch >= 'a' && ch <= 'f') || ch == ':')) { mac_ok = 0; break; }
+    }
+    if (!mac_ok) ok = 0;
+    else if (!g_headless) {
         char cmd[256];
         if (a->action == 0) {
             snprintf(cmd, sizeof(cmd),
@@ -120,7 +126,7 @@ static void* bt_op_thread(void* varg) {
     } else {
         strcpy(g_bt_status, "\323\361\362\360\356\351\361\362\342\356 \363\344\340\353\345\355\356 \350\347 \361\357\350\361\352\340."); play_sound_async("click");
     }
-    g_bt_busy = 0; g_need_redraw = 1;
+    g_bt_busy = 0; kos_request_redraw();
     pthread_mutex_unlock(&g_bt_mtx);
     return NULL;
 }
@@ -130,7 +136,9 @@ static void bt_start_scan(void) {
     if (g_bt_busy) { pthread_mutex_unlock(&g_bt_mtx); return; }
     g_bt_busy = 1; strcpy(g_bt_status, "\317\356\350\361\352 \363\361\362\360\356\351\361\362\342 Bluetooth (6 \361\345\352)...");
     pthread_mutex_unlock(&g_bt_mtx);
-    pthread_t th; pthread_create(&th, NULL, bt_scan_thread, NULL); pthread_detach(th);
+    pthread_t th;
+    if (pthread_create(&th, NULL, bt_scan_thread, NULL) == 0) pthread_detach(th);
+    else { pthread_mutex_lock(&g_bt_mtx); g_bt_busy = 0; pthread_mutex_unlock(&g_bt_mtx); }
 }
 
 static void bt_start_op(int action) {
@@ -139,10 +147,13 @@ static void bt_start_op(int action) {
     g_bt_busy = 1;
     strcpy(g_bt_status, action == 0 ? "\317\356\344\352\353\376\367\345\355\350\345 Bluetooth..." : (action == 1 ? "\316\362\352\353\376\367\345\355\350\345..." : "\323\344\340\353\345\355\350\345..."));
     BtOpArgs* a = (BtOpArgs*)calloc(1, sizeof(BtOpArgs));
+    if (!a) { g_bt_busy = 0; pthread_mutex_unlock(&g_bt_mtx); return; }
     snprintf(a->mac, sizeof(a->mac), "%.22s", g_bt_devs[g_bt_sel].mac);
     a->action = action;
     pthread_mutex_unlock(&g_bt_mtx);
-    pthread_t th; pthread_create(&th, NULL, bt_op_thread, a); pthread_detach(th);
+    pthread_t th;
+    if (pthread_create(&th, NULL, bt_op_thread, a) == 0) pthread_detach(th);
+    else { free(a); pthread_mutex_lock(&g_bt_mtx); g_bt_busy = 0; pthread_mutex_unlock(&g_bt_mtx); }
 }
 
 #endif

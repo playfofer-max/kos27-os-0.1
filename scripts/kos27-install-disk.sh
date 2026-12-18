@@ -51,17 +51,20 @@ if [ "${CMD}" = "install" ] && [ -n "${2:-}" ]; then
 
     # Copy entire running KOS27 root cleanly onto the 500 GB HDD/SSD
     rsync -aAX --exclude='/dev/*' --exclude='/proc/*' --exclude='/sys/*' --exclude='/tmp/*' \
-          --exclude='/run/*' --exclude='/mnt/*' --exclude='/media/*' --exclude='/lost+found' \
+          --exclude='/run/*' --exclude='/mnt/*' --exclude='/media/*' --exclude='/var/log/*' --exclude='/lost+found' \
           / "${IMNT}/"
 
     mkdir -p "${IMNT}/dev" "${IMNT}/proc" "${IMNT}/sys" "${IMNT}/tmp" "${IMNT}/run" "${IMNT}/mnt" "${IMNT}/media"
     chmod 1777 "${IMNT}/tmp"
+    rm -f "${IMNT}/var/lib/kos27/.disk_resized_ok"
 
     ROOT_UUID=$(blkid -s UUID -o value "${P2}")
     EFI_UUID=$(blkid -s UUID -o value "${P1}")
     cat > "${IMNT}/etc/fstab" << EOF
-UUID=${ROOT_UUID} / ext4 errors=remount-ro 0 1
-UUID=${EFI_UUID} /boot/efi vfat umask=0077 0 2
+UUID=${ROOT_UUID} / ext4 noatime,nodiratime,commit=60,errors=remount-ro 0 1
+UUID=${EFI_UUID} /boot/efi vfat noatime,umask=0077 0 2
+tmpfs /tmp tmpfs defaults,nosuid,nodev,size=512M 0 0
+tmpfs /var/log tmpfs defaults,nosuid,nodev,noexec,size=64M 0 0
 EOF
 
     VMLINUZ=$(basename "$(ls "${IMNT}"/boot/vmlinuz-* | head -n 1)")
@@ -75,7 +78,7 @@ insmod ext2
 insmod fat
 insmod search_fs_uuid
 
-menuentry "KOS27 v16.1 (HP ProBook - Intel HD Graphics)" {
+menuentry "KOS27 v18.3 (HP ProBook - Intel HD 5500 3D Graphics)" {
     search --no-floppy --fs-uuid --set=root ${ROOT_UUID}
     if [ "\$grub_platform" = "efi" ]; then
         insmod efi_gop
@@ -84,11 +87,24 @@ menuentry "KOS27 v16.1 (HP ProBook - Intel HD Graphics)" {
     else
         set gfxpayload=text
     fi
-    linux /boot/${VMLINUZ} root=UUID=${ROOT_UUID} ro rootwait quiet loglevel=0 rd.udev.log_level=0 udev.log_priority=0 logo.nologo vt.global_cursor_default=0 consoleblank=0 systemd.show_status=false i915.modeset=1 i915.enable_psr=0 i915.enable_fbc=0 i915.enable_dc=0
+    linux /boot/${VMLINUZ} root=UUID=${ROOT_UUID} ro rootwait quiet loglevel=0 rd.udev.log_level=0 udev.log_priority=0 logo.nologo vt.global_cursor_default=0 consoleblank=0 systemd.show_status=false i915.modeset=1 i915.enable_rc6=1 i915.enable_psr=0 i915.enable_fbc=0 i915.enable_dc=0
     initrd /boot/${INITRD}
 }
 
-menuentry "KOS27 v16.1 (Safe Graphics / VESA-UEFI)" {
+menuentry "KOS27 v18.3 (External HDMI / VGA High-Res - Full HD / 2K / 4K)" {
+    search --no-floppy --fs-uuid --set=root ${ROOT_UUID}
+    if [ "\$grub_platform" = "efi" ]; then
+        insmod efi_gop
+        insmod efi_uga
+        set gfxpayload=keep
+    else
+        set gfxpayload=text
+    fi
+    linux /boot/${VMLINUZ} root=UUID=${ROOT_UUID} ro rootwait quiet loglevel=0 rd.udev.log_level=0 udev.log_priority=0 logo.nologo vt.global_cursor_default=0 consoleblank=0 systemd.show_status=false video=eDP-1:d i915.modeset=1 i915.enable_rc6=1 i915.enable_psr=0 i915.enable_fbc=0 i915.enable_dc=0
+    initrd /boot/${INITRD}
+}
+
+menuentry "KOS27 v18.3 (Safe Graphics / VESA-UEFI 2D)" {
     search --no-floppy --fs-uuid --set=root ${ROOT_UUID}
     insmod all_video
     set gfxpayload=1024x768x32,1024x768,auto
