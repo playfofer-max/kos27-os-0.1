@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-KOS27 v18.9 USB Antivirus & VirusTotal API v3 Scanner
+KOS27 v19.0 USB Antivirus & VirusTotal API v3 Scanner
 Usage:
   kos27-av.py scan <dir> [api_key] [--mock-vt-json <file>]
   kos27-av.py quarantine <file_path>
@@ -144,7 +144,7 @@ def query_virustotal(sha256: str, api_key: str, mock_map=None):
         headers={
             "x-apikey": api_key,
             "Accept": "application/json",
-            "User-Agent": "KOS27-AV/18.9",
+            "User-Agent": "KOS27-AV/19.0",
         },
     )
     try:

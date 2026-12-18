@@ -1,5 +1,5 @@
 #!/bin/sh
-# KOS27 v18.9 Automatic System Diagnostics & Auto-Fix Tool
+# KOS27 v19.0 Automatic System Diagnostics & Auto-Fix Tool
 # Usage:
 #   kos27-check.sh               - Pretty terminal report
 #   kos27-check.sh --pipe        - Machine-readable STATUS|CODE|TITLE|DETAIL lines (for GUI)
@@ -28,7 +28,7 @@ while [ $# -gt 0 ]; do
             fi
             ;;
         --help|-h)
-            echo "KOS27 System Check v18.9: kos27-check.sh [--pipe] [--fix] [--save [path]]"
+            echo "KOS27 System Check v19.0: kos27-check.sh [--pipe] [--fix] [--save [path]]"
             exit 0
             ;;
     esac
@@ -436,9 +436,13 @@ else
     emit "WARN" "MEDIA" "Камера, микрофон и mpv" "Камер: ${CAM_CNT}, микрофон=${MIC_ST}, mpv=${MPV_ST}"
 fi
 
-# 12. VPN (sing-box + TUN)
+# 12. VPN (Happ Desktop + sing-box + TUN)
 SB_ST="нет"
 [ -x /usr/local/bin/sing-box ] && SB_ST="OK"
+HAPP_ST="нет"
+for hc in /usr/local/bin/happ-desktop-bin /usr/bin/Happ /usr/bin/happ /opt/happ/Happ /opt/happ/happ /opt/Happ/Happ; do
+    if [ -x "${hc}" ]; then HAPP_ST="OK"; break; fi
+done
 TUN_ST="нет"
 [ -e /dev/net/tun ] && TUN_ST="OK"
 VPN_RUN="выкл"
@@ -447,9 +451,9 @@ if [ -f /tmp/kos27_vpn.pid ]; then
     [ -n "${VPID}" ] && kill -0 "${VPID}" 2>/dev/null && VPN_RUN="ПОДКЛЮЧЁН"
 fi
 if [ "${SB_ST}" = "OK" ] && [ "${TUN_ST}" = "OK" ]; then
-    emit "OK" "VPN" "VPN (sing-box + TUN)" "sing-box=OK, /dev/net/tun=OK, статус=${VPN_RUN}"
+    emit "OK" "VPN" "VPN (Happ / sing-box)" "Happ=${HAPP_ST}, sing-box=OK, tun=OK, статус=${VPN_RUN}"
 else
-    emit "WARN" "VPN" "VPN (sing-box + TUN)" "sing-box=${SB_ST}, /dev/net/tun=${TUN_ST}, статус=${VPN_RUN}"
+    emit "WARN" "VPN" "VPN (Happ / sing-box)" "Happ=${HAPP_ST}, sing-box=${SB_ST}, tun=${TUN_ST}, статус=${VPN_RUN}"
 fi
 
 # 13. Gaming Stack (Wine, Java 17, Steam, kosuser)
@@ -486,15 +490,15 @@ SCR_MISS=0
 for sf in kos27-shell kos27-init.sh kos27-audio-init.sh kos27-xorg-prep.sh kos27-display.sh \
           kos27-vpn.py kos27-browser.sh kos27-xsession.sh kos27-autoresize.sh kos27-disks.sh \
           kos27-install-disk.sh kos27-video.sh kos27-3dtest.sh kos27-wine.sh kos27-java.sh \
-          kos27-steam.sh kos27-gameboost.sh kos27-archive.sh kos27-img2rgb.py kos27-file2txt.py kos27-check.sh kos27-desktop-x11.sh kos27-xapp.sh kos27-av.py kos27-hdd-tune.sh; do
+          kos27-steam.sh kos27-gameboost.sh kos27-archive.sh kos27-img2rgb.py kos27-file2txt.py kos27-check.sh kos27-desktop-x11.sh kos27-xapp.sh kos27-av.py kos27-hdd-tune.sh kos27-happ.sh kos27-office.py; do
     if [ -x "/usr/local/bin/${sf}" ]; then SCR_OK=$((SCR_OK + 1)); else SCR_MISS=$((SCR_MISS + 1)); fi
 done
 CVT_ST="нет"; command -v cvt >/dev/null 2>&1 && CVT_ST="OK"
 CHR_ST="нет"; command -v chromium >/dev/null 2>&1 && CHR_ST="OK"
 if [ "${SCR_MISS}" -eq 0 ] && [ "${CVT_ST}" = "OK" ] && [ "${CHR_ST}" = "OK" ]; then
-    emit "OK" "TOOLS" "Скрипты и утилиты ОС" "Скрипты=${SCR_OK}/25, cvt=OK, chromium=OK"
+    emit "OK" "TOOLS" "Скрипты и утилиты ОС" "Скрипты=${SCR_OK}/27, cvt=OK, chromium=OK"
 else
-    emit "WARN" "TOOLS" "Скрипты и утилиты ОС" "Скрипты=${SCR_OK}/25, cvt=${CVT_ST}, chromium=${CHR_ST}"
+    emit "WARN" "TOOLS" "Скрипты и утилиты ОС" "Скрипты=${SCR_OK}/27, cvt=${CVT_ST}, chromium=${CHR_ST}"
 fi
 
 # 16. Game Boost & Crash Logs
@@ -520,7 +524,7 @@ elif [ "${MODE}" = "save" ]; then
     mkdir -p "$(dirname "${SAVE_PATH}")" 2>/dev/null || true
     {
         echo "=============================================================="
-        echo "  KOS27 v18.9 - Отчёт автоматической проверки системы"
+        echo "  KOS27 v19.0 - Отчёт автоматической проверки системы"
         echo "  Дата: $(date '+%Y-%m-%d %H:%M:%S')"
         echo "  Итог: OK=${OK_CNT} | WARN=${WARN_CNT} | FAIL=${FAIL_CNT}"
         [ -n "${FIX_LOG}" ] && echo "  Автоисправления: ${FIX_LOG}"

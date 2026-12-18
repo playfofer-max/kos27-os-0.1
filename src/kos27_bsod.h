@@ -85,7 +85,7 @@ static void bsod_render_screen(const char* stop_hex, const char* stop_name, cons
     /* Fill classic BSOD blue background */
     fill_rect(0, 0, g_scr_w, g_scr_h, BSOD_BG);
     fill_rect(0, 0, g_scr_w, 34, BSOD_TOP);
-    draw_text_bold(24, 9, "KOS27 v18.9  -  CRITICAL SYSTEM ERROR (BSOD)", C_WHITE, 0);
+    draw_text_bold(24, 9, "KOS27 v19.0  -  CRITICAL SYSTEM ERROR (BSOD)", C_WHITE, 0);
 
     int mx = g_scr_w >= 1100 ? (g_scr_w - 920) / 2 : 36;
     if (mx < 24) mx = 24;

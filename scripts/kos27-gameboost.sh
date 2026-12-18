@@ -1,5 +1,5 @@
 #!/bin/sh
-# KOS27 v18.9 Game Boost — Precision Intel Core i5-5200U (Broadwell-U 2.7 GHz) + HD 5500 (900 MHz) Tuning
+# KOS27 v19.0 Game Boost — Precision Intel Core i5-5200U (Broadwell-U 2.7 GHz) + HD 5500 (900 MHz) Tuning
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 CMD="${1:-status}"

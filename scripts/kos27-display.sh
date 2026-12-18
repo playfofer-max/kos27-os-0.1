@@ -1,5 +1,5 @@
 #!/bin/sh
-# KOS27 v18.9 Display Manager — HDMI & VGA High-Resolution (1080p / 2K / 4K) + HDMI Audio
+# KOS27 v19.0 Display Manager — HDMI & VGA High-Resolution (1080p / 2K / 4K) + HDMI Audio
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export HOME=/var/lib/kos27
 export XDG_RUNTIME_DIR=/tmp/runtime-kos27

@@ -112,4 +112,35 @@ case "${KIND}" in
         if [ ! -x /usr/games/steam ]; then echo "Steam не установлен в образе" > /var/log/kos27-steam.log; exit 1; fi
         exec su - kosuser -c "DISPLAY=${DISPLAY} ${PS_ENV}MESA_GLTHREAD=true LANG=ru_RU.UTF-8 /usr/games/steam" >/var/log/kos27-steam.log 2>&1
         ;;
+    happ)
+        modprobe tun 2>/dev/null || true
+        if command -v systemctl >/dev/null 2>&1; then
+            systemctl start happd >/dev/null 2>&1 || true
+        fi
+        export QT_QPA_PLATFORM=xcb
+        export QT_AUTO_SCREEN_SCALE_FACTOR=0
+        export QTWEBENGINE_DISABLE_SANDBOX=1
+        HAPP_BIN=""
+        for cand in /usr/local/bin/happ-desktop-bin /usr/bin/Happ /usr/bin/happ /opt/happ/Happ /opt/happ/happ /opt/Happ/Happ /opt/happ/bin/Happ /opt/happ/bin/happ; do
+            if [ -x "${cand}" ]; then
+                HAPP_BIN="${cand}"
+                break
+            fi
+        done
+        if [ -z "${HAPP_BIN}" ]; then
+            for df in /usr/share/applications/*happ*.desktop /usr/share/applications/*Happ*.desktop; do
+                [ -r "${df}" ] || continue
+                EX=$(awk -F= '/^Exec=/{print $2; exit}' "${df}" | awk '{print $1}' | tr -d '"')
+                if [ -n "${EX}" ] && [ -x "${EX}" ]; then
+                    HAPP_BIN="${EX}"
+                    break
+                fi
+            done
+        fi
+        if [ -z "${HAPP_BIN}" ]; then
+            echo "Happ Desktop не найден в образе (проверьте сборку Happ.linux.x64.deb)" > /var/log/kos27-happ.log
+            exit 1
+        fi
+        exec "${HAPP_BIN}" >/var/log/kos27-happ.log 2>&1
+        ;;
 esac

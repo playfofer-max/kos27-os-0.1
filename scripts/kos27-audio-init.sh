@@ -1,5 +1,5 @@
 #!/bin/sh
-# KOS27 v18.9 Bulletproof Audio Init for HP ProBook 420 G2 (Guarantees Sound During Setup & Desktop!)
+# KOS27 v19.0 Bulletproof Audio Init for HP ProBook 420 G2 (Guarantees Sound During Setup & Desktop!)
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export HOME=/var/lib/kos27
 export XDG_RUNTIME_DIR=/tmp/runtime-kos27

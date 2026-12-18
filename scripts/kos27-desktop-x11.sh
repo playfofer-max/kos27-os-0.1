@@ -1,5 +1,5 @@
 #!/bin/sh
-# KOS27 v18.9 X11 Desktop Session — Live KOS27 Desktop + Floating Windowed Chromium, 3D OpenGL, Steam, Wine, Java!
+# KOS27 v19.0 X11 Desktop Session — Live KOS27 Desktop + Floating Windowed Chromium, 3D OpenGL, Steam, Wine, Java!
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export HOME=/var/lib/kos27
 export LANG=ru_RU.UTF-8

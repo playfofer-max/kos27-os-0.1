@@ -1,5 +1,5 @@
 #!/bin/sh
-# Silent KOS27 v18.9 Launcher — RAM Audio Cache + AHCI HDD + Smooth Setup + Live X11 Desktop
+# Silent KOS27 v19.0 Launcher — RAM Audio Cache + AHCI HDD + Smooth Setup + Live X11 Desktop
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export HOME=/var/lib/kos27
 export XDG_RUNTIME_DIR=/tmp/runtime-kos27

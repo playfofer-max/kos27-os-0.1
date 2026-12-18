@@ -2,11 +2,13 @@
 set -euo pipefail
 
 IMG_NAME="kos27-v16-probook-ru.img"
-IMG_SIZE_MB=6000
+IMG_SIZE_MB=6400
 SING_VER="1.10.7"
 MNT=$(mktemp -d /mnt/kos27_build_XXXXXX)
 APT_CACHE=$(mktemp -d /tmp/kos27_apt_XXXXXX)
+HAPP_URL="https://github.com/Happ-proxy/happ-desktop/releases/latest/download/Happ.linux.x64.deb"
 SING_TMP=$(mktemp -d /tmp/kos27_sing_XXXXXX)
+HAPP_TMP=$(mktemp -d /tmp/kos27_happ_XXXXXX)
 
 if [ "$(id -u)" -ne 0 ]; then
     echo "Запустите через sudo: sudo bash build_kos27_img.sh"
@@ -18,7 +20,7 @@ export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 apt-get install -y -qq debootstrap parted dosfstools e2fsprogs grub2-common grub-pc-bin grub-efi-amd64-bin curl tar
 
-echo "=== [2/7] Создание образа KOS27 v18.9 (${IMG_SIZE_MB} МБ, авто-расширение до 500 ГБ / 2 ТБ!) ==="
+echo "=== [2/7] Создание образа KOS27 v19.0 (${IMG_SIZE_MB} МБ, авто-расширение до 500 ГБ / 2 ТБ!) ==="
 rm -f "${IMG_NAME}"
 truncate -s "${IMG_SIZE_MB}M" "${IMG_NAME}"
 parted -s "${IMG_NAME}" mklabel msdos
@@ -31,7 +33,7 @@ cleanup() {
     set +e
     umount -lf "${MNT}/var/cache/apt/archives" "${MNT}/dev/pts" "${MNT}/dev" "${MNT}/proc" "${MNT}/sys" "${MNT}/boot/efi" "${MNT}" 2>/dev/null || true
     losetup -d "${LOOP}" 2>/dev/null || true
-    rm -rf "${APT_CACHE}" "${SING_TMP}" "${MNT}" 2>/dev/null || true
+    rm -rf "${APT_CACHE}" "${SING_TMP}" "${HAPP_TMP}" "${MNT}" 2>/dev/null || true
 }
 trap cleanup EXIT
 
@@ -85,6 +87,8 @@ apt-get install -y -qq --no-install-recommends \
     wine wine64 wine32 libfreetype6:i386 libgnutls30:i386 \
     openjdk-17-jre \
     p7zip-full unrar-free unzip zip bzip2 xz-utils zstd cabextract \
+    libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 \
+    libxcb-shape0 libxcb-xinerama0 libxcb-xkb1 libxkbcommon-x11-0 libfontconfig1 libdbus-1-3 libegl1 libopengl0 libnss3 \
     python3 python3-pil curl ca-certificates wmctrl xclip procps locales gcc libc6-dev libx11-dev libxext-dev
 
 # Non-free RAR5 archivers (fallback to unrar-free if unavailable) + Steam installer
@@ -127,15 +131,58 @@ update-initramfs -u -k all
 rm -rf /var/lib/apt/lists/*
 CHROOT_EOF
 
-echo "=== [4/7] Установка VPN-ядра sing-box v${SING_VER} ==="
-curl -fsSL "https://github.com/SagerNet/sing-box/releases/download/v${SING_VER}/sing-box-${SING_VER}-linux-amd64.tar.gz" -o "${SING_TMP}/sing-box.tar.gz"
+echo "=== [4/7] Установка VPN: sing-box v${SING_VER} + официальный Happ Desktop (Happ.linux.x64.deb) ==="
+curl -fsSL --retry 3 --retry-delay 3 "https://github.com/SagerNet/sing-box/releases/download/v${SING_VER}/sing-box-${SING_VER}-linux-amd64.tar.gz" -o "${SING_TMP}/sing-box.tar.gz"
 tar -xzf "${SING_TMP}/sing-box.tar.gz" -C "${SING_TMP}"
 cp "${SING_TMP}/sing-box-${SING_VER}-linux-amd64/sing-box" "${MNT}/usr/local/bin/sing-box"
 chmod +x "${MNT}/usr/local/bin/sing-box"
 rm -rf "${SING_TMP}"
 
-echo "=== [5/7] Сборка оболочки KOS27 v18.9 (3D Intel HD 5500 + Steam + Wine + Java/TLauncher) ==="
-mkdir -p "${MNT}/usr/share/kos27/sounds" "${MNT}/var/lib/kos27/drive_c/Zagruzki" "${MNT}/tmp/kos_src"
+curl -fsSL --retry 3 --retry-delay 3 "${HAPP_URL}" -o "${HAPP_TMP}/Happ.linux.x64.deb"
+cp "${HAPP_TMP}/Happ.linux.x64.deb" "${MNT}/tmp/Happ.linux.x64.deb"
+rm -rf "${HAPP_TMP}"
+chroot "${MNT}" /bin/bash -e << 'HAPP_EOF'
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -qq
+if ! apt-get install -y -qq --no-install-recommends /tmp/Happ.linux.x64.deb; then
+    dpkg -i /tmp/Happ.linux.x64.deb || true
+    apt-get install -f -y -qq --no-install-recommends
+fi
+rm -f /tmp/Happ.linux.x64.deb
+rm -rf /var/lib/apt/lists/*
+
+# Discover exact installed Happ Desktop executable and create stable symlink /usr/local/bin/happ-desktop-bin
+HBIN=""
+for cand in /usr/bin/Happ /usr/bin/happ /opt/happ/Happ /opt/happ/happ /opt/Happ/Happ /opt/happ/bin/Happ /opt/happ/bin/happ; do
+    if [ -x "${cand}" ]; then
+        HBIN="${cand}"
+        break
+    fi
+done
+if [ -z "${HBIN}" ]; then
+    for df in /usr/share/applications/*happ*.desktop /usr/share/applications/*Happ*.desktop; do
+        [ -r "${df}" ] || continue
+        EX=$(awk -F= '/^Exec=/{print $2; exit}' "${df}" | awk '{print $1}' | tr -d '"')
+        if [ -n "${EX}" ] && [ -x "${EX}" ]; then
+            HBIN="${EX}"
+            break
+        fi
+    done
+fi
+if [ -n "${HBIN}" ]; then
+    ln -sfn "${HBIN}" /usr/local/bin/happ-desktop-bin
+    echo "Happ Desktop установлен: ${HBIN}"
+else
+    echo "ВНИМАНИЕ: пакет Happ установлен, бинарник будет искаться при запуске."
+fi
+# Enable happd TUN daemon if shipped by the official .deb package
+if [ -f /etc/systemd/system/happd.service ] || [ -f /lib/systemd/system/happd.service ] || [ -f /usr/lib/systemd/system/happd.service ]; then
+    systemctl enable happd.service >/dev/null 2>&1 || true
+fi
+HAPP_EOF
+
+echo "=== [5/7] Сборка оболочки KOS27 v19.0 (3D Intel HD 5500 + Steam + Wine + Java/TLauncher) ==="
+mkdir -p "${MNT}/usr/share/kos27/sounds" "${MNT}/var/lib/kos27/drive_c/Zagruzki" "${MNT}/var/lib/kos27/drive_c/Rabochiy_stol" "${MNT}/tmp/kos_src"
 ln -sfn /var/lib/kos27/drive_c/Zagruzki "${MNT}/home/kosuser/Downloads"
 cp src/*.c src/*.h "${MNT}/tmp/kos_src/"
 cp assets/sounds/*.wav assets/sounds/*.m4a "${MNT}/usr/share/kos27/sounds/"
@@ -163,6 +210,8 @@ cp scripts/kos27-desktop-x11.sh  "${MNT}/usr/local/bin/kos27-desktop-x11.sh"
 cp scripts/kos27-xapp.sh         "${MNT}/usr/local/bin/kos27-xapp.sh"
 cp scripts/kos27-av.py           "${MNT}/usr/local/bin/kos27-av.py"
 cp scripts/kos27-hdd-tune.sh     "${MNT}/usr/local/bin/kos27-hdd-tune.sh"
+cp scripts/kos27-happ.sh         "${MNT}/usr/local/bin/kos27-happ.sh"
+cp scripts/kos27-office.py       "${MNT}/usr/local/bin/kos27-office.py"
 chmod +x "${MNT}/usr/local/bin/"kos27-*
 
 chroot "${MNT}" /bin/bash -e << 'CHROOT_EOF'
@@ -267,7 +316,7 @@ insmod ext2
 insmod fat
 insmod search_fs_uuid
 
-menuentry "KOS27 v18.9 (HP ProBook - Intel HD 5500 3D Graphics)" {
+menuentry "KOS27 v19.0 (HP ProBook - Intel HD 5500 3D Graphics)" {
     search --no-floppy --fs-uuid --set=root ${ROOT_UUID}
     if [ "\$grub_platform" = "efi" ]; then
         insmod efi_gop
@@ -280,7 +329,7 @@ menuentry "KOS27 v18.9 (HP ProBook - Intel HD 5500 3D Graphics)" {
     initrd /boot/${INITRD}
 }
 
-menuentry "KOS27 v18.9 (External HDMI / VGA High-Res - Full HD / 2K / 4K)" {
+menuentry "KOS27 v19.0 (External HDMI / VGA High-Res - Full HD / 2K / 4K)" {
     search --no-floppy --fs-uuid --set=root ${ROOT_UUID}
     if [ "\$grub_platform" = "efi" ]; then
         insmod efi_gop
@@ -293,7 +342,7 @@ menuentry "KOS27 v18.9 (External HDMI / VGA High-Res - Full HD / 2K / 4K)" {
     initrd /boot/${INITRD}
 }
 
-menuentry "KOS27 v18.9 (Safe Graphics / VESA-UEFI 2D)" {
+menuentry "KOS27 v19.0 (Safe Graphics / VESA-UEFI 2D)" {
     search --no-floppy --fs-uuid --set=root ${ROOT_UUID}
     insmod all_video
     set gfxpayload=1024x768x32,1024x768,auto
@@ -321,4 +370,4 @@ rm -rf "${APT_CACHE}" 2>/dev/null || true
 sync
 df -h "${MNT}" || true
 ls -lh "${IMG_NAME}"
-echo "ГОТОВО! Образ ${IMG_NAME} (v18.9 Ultra-Low-Power + BSOD + 3D + HDMI/VGA) успешно собран!"
+echo "ГОТОВО! Образ ${IMG_NAME} (v19.0 Ultra-Low-Power + BSOD + 3D + HDMI/VGA) успешно собран!"

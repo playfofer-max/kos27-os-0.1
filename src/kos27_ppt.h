@@ -14,7 +14,9 @@ typedef struct {
 typedef struct {
     PptSlide slides[PPT_MAX_SLIDES];
     int      cnt, cur, edit_f, presenting, inited;
-    char     status[76];
+    char     path[260];
+    char     name[64];
+    char     status[88];
 } PptState;
 
 static PptState g_ppt;
@@ -33,49 +35,151 @@ static void ppt_theme_colors(uint8_t th, uint32_t* bg0, uint32_t* bg1, uint32_t*
     }
 }
 
-static void ppt_save_file(void) {
-    char p[160]; snprintf(p, sizeof(p), "%s/Prezentaciya.kpt", KOS_DRIVE_C);
-    FILE* fp = fopen(p, "w"); if (!fp) return;
-    fprintf(fp, "KPT1 %d\n", g_ppt.cnt);
-    for (int i = 0; i < g_ppt.cnt; i++) {
-        fprintf(fp, "SLIDE %u %u\n", g_ppt.slides[i].theme, g_ppt.slides[i].layout);
-        for (int k = 0; k < PPT_FIELDS; k++) fprintf(fp, "%s\n", g_ppt.slides[i].f[k]);
+static int ppt_write_kpt_file(const char* dst_path) {
+    char tmp[280]; snprintf(tmp, sizeof(tmp), "%.260s.tmp", dst_path);
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    if (fd < 0) return 0;
+    FILE* fp = fdopen(fd, "w");
+    if (!fp) { close(fd); unlink(tmp); return 0; }
+    int ok = (fprintf(fp, "KPT1 %d\n", g_ppt.cnt) > 0);
+    for (int i = 0; ok && i < g_ppt.cnt; i++) {
+        if (fprintf(fp, "SLIDE %u %u\n", g_ppt.slides[i].theme, g_ppt.slides[i].layout) <= 0) ok = 0;
+        for (int k = 0; ok && k < PPT_FIELDS; k++) {
+            char clean[76]; memcpy(clean, g_ppt.slides[i].f[k], 76); clean[75] = 0;
+            for (int j = 0; clean[j]; j++) if (clean[j] == '\n' || clean[j] == '\r') clean[j] = ' ';
+            if (fprintf(fp, "%s\n", clean) <= 0) ok = 0;
+        }
     }
-    int ok = (fflush(fp) == 0);
-    if (ok) fdatasync(fileno(fp));
-    if (fclose(fp) != 0) ok = 0;
-    if (ok) { strcpy(g_ppt.status, "\321\356\365\360\340\355\345\355\356 \355\340 \344\350\361\352: C:\\Prezentaciya.kpt"); play_sound_async("ding"); }
-    else    { strcpy(g_ppt.status, "\316\370\350\341\352\340 \361\356\365\360\340\355\345\355\350\377 \357\360\345\347\345\355\362\340\366\350\350!"); play_sound_async("error"); }
+    int fl = fflush(fp);
+    int sy = (ok && fl == 0) ? fdatasync(fileno(fp)) : -1;
+    int cl = fclose(fp);
+    if (!ok || fl != 0 || sy != 0 || cl != 0 || rename(tmp, dst_path) != 0) {
+        unlink(tmp);
+        return 0;
+    }
+    return 1;
+}
+
+static void ppt_save_file(void) {
+    if (!g_ppt.path[0]) {
+        snprintf(g_ppt.path, sizeof(g_ppt.path), "%s/Prezentaciya.kpt", KOS_DRIVE_C);
+        strcpy(g_ppt.name, "Prezentaciya.kpt");
+    }
+    if (has_ext_ci(g_ppt.path, ".pptx") && !g_headless) {
+        char ktmp[64] = "/tmp/kos27_ppt_XXXXXX";
+        int kfd = mkostemp(ktmp, O_CLOEXEC);
+        if (kfd < 0) { strcpy(g_ppt.status, "\316\370\350\341\352\340 \361\356\365\360\340\355\345\355\350\377 \357\360\345\347\345\355\362\340\366\350\350!"); play_sound_async("error"); return; }
+        close(kfd);
+        if (!ppt_write_kpt_file(ktmp)) {
+            unlink(ktmp);
+            strcpy(g_ppt.status, "\316\370\350\341\352\340 \361\356\365\360\340\355\345\355\350\377 \357\360\345\347\345\355\362\340\366\350\350!");
+            play_sound_async("error");
+            return;
+        }
+        int ok = 0;
+        pid_t pid = fork();
+        if (pid == 0) {
+            int dn = open("/dev/null", O_RDWR | O_CLOEXEC);
+            if (dn >= 0) { dup2(dn, 0); dup2(dn, 1); dup2(dn, 2); close(dn); }
+            execlp("python3", "python3", "/usr/local/bin/kos27-office.py", "pptx-save", g_ppt.path, ktmp, (char*)NULL);
+            _exit(127);
+        } else if (pid > 0) {
+            int st = 0;
+            if (waitpid(pid, &st, 0) > 0 && WIFEXITED(st) && WEXITSTATUS(st) == 0) ok = 1;
+        }
+        unlink(ktmp);
+        if (ok) { snprintf(g_ppt.status, sizeof(g_ppt.status), "\321\356\365\360\340\355\345\355\356 PowerPoint (.pptx): %.38s", g_ppt.name); play_sound_async("ding"); }
+        else    { strcpy(g_ppt.status, "\316\370\350\341\352\340 \361\356\365\360\340\355\345\355\350\377 .pptx!"); play_sound_async("error"); }
+        return;
+    }
+    if (ppt_write_kpt_file(g_ppt.path)) {
+        snprintf(g_ppt.status, sizeof(g_ppt.status), "\321\356\365\360\340\355\345\355\356 \355\340 \344\350\361\352: %.48s", g_ppt.name);
+        play_sound_async("ding");
+    } else {
+        strcpy(g_ppt.status, "\316\370\350\341\352\340 \361\356\365\360\340\355\345\355\350\377 \357\360\345\347\345\355\362\340\366\350\350!");
+        play_sound_async("error");
+    }
+}
+
+static int ppt_parse_kpt_stream(FILE* fp, int is_utf8) {
+    char hdr[64] = "";
+    if (!fgets(hdr, sizeof(hdr), fp)) return 0;
+    int cnt = 0;
+    if (sscanf(hdr, "KPT1 %d", &cnt) != 1 || cnt < 1 || cnt > PPT_MAX_SLIDES) return 0;
+    int loaded = 0;
+    for (int i = 0; i < cnt; i++) {
+        char sh[64] = "";
+        unsigned th = 0, ly = 1;
+        if (!fgets(sh, sizeof(sh), fp) || sscanf(sh, "SLIDE %u %u", &th, &ly) != 2) break;
+        g_ppt.slides[i].theme = (uint8_t)(th % 6); g_ppt.slides[i].layout = (uint8_t)(ly % 3);
+        for (int k = 0; k < PPT_FIELDS; k++) {
+            char raw_l[160] = "";
+            if (!fgets(raw_l, sizeof(raw_l), fp)) raw_l[0] = 0;
+            size_t l = strlen(raw_l);
+            while (l > 0 && (raw_l[l-1]=='\n'||raw_l[l-1]=='\r')) raw_l[--l] = 0;
+            if (is_utf8) utf8_to_cp1251(raw_l, g_ppt.slides[i].f[k], 76);
+            else snprintf(g_ppt.slides[i].f[k], 76, "%.75s", raw_l);
+        }
+        loaded++;
+    }
+    return loaded;
+}
+
+static int ppt_open_path(const char* full_path, const char* display_name) {
+    char p_cp[260], n_cp[64];
+    snprintf(p_cp, sizeof(p_cp), "%.256s", full_path);
+    snprintf(n_cp, sizeof(n_cp), "%.60s", display_name ? display_name : "Prezentaciya.pptx");
+    memset(&g_ppt, 0, sizeof(g_ppt));
+    g_ppt.inited = 1;
+    snprintf(g_ppt.path, sizeof(g_ppt.path), "%.256s", p_cp);
+    snprintf(g_ppt.name, sizeof(g_ppt.name), "%.60s", n_cp);
+
+    int loaded = 0;
+    if (has_ext_ci(p_cp, ".pptx") && !g_headless) {
+        int pfd[2];
+        if (pipe2(pfd, O_CLOEXEC) == 0) {
+            pid_t pid = fork();
+            if (pid == 0) {
+                close(pfd[0]); dup2(pfd[1], 1); close(pfd[1]);
+                int dn = open("/dev/null", O_WRONLY | O_CLOEXEC);
+                if (dn >= 0) { dup2(dn, 2); close(dn); }
+                execlp("python3", "python3", "/usr/local/bin/kos27-office.py", "pptx-load", p_cp, (char*)NULL);
+                _exit(127);
+            } else if (pid > 0) {
+                close(pfd[1]);
+                FILE* fp = fdopen(pfd[0], "r");
+                if (fp) { loaded = ppt_parse_kpt_stream(fp, 1); fclose(fp); }
+                else close(pfd[0]);
+                int st = 0; waitpid(pid, &st, 0);
+            } else { close(pfd[0]); close(pfd[1]); }
+        }
+    } else {
+        FILE* fp = fopen(p_cp, "r");
+        if (fp) { loaded = ppt_parse_kpt_stream(fp, 0); fclose(fp); }
+    }
+    if (loaded > 0) {
+        g_ppt.cnt = loaded;
+        snprintf(g_ppt.status, sizeof(g_ppt.status), "\316\362\352\360\373\362\340 \357\360\345\347\345\355\362\340\366\350\377: %.42s", g_ppt.name);
+        return 1;
+    }
+    g_ppt.cnt = 1;
+    g_ppt.slides[0].theme = 0; g_ppt.slides[0].layout = 0;
+    strcpy(g_ppt.slides[0].f[0], "\315\356\342\340\377 \357\360\345\347\345\355\362\340\366\350\377 KOS27");
+    strcpy(g_ppt.slides[0].f[1], "\315\340\346\354\350\362\345 \355\340 \362\345\352\361\362, \367\362\356\341\373 \356\362\360\345\344\340\352\362\350\360\356\342\340\362\374");
+    snprintf(g_ppt.status, sizeof(g_ppt.status), "\315\356\342\340\377 \357\360\345\347\345\355\362\340\366\350\377: %.42s", g_ppt.name);
+    return 0;
 }
 
 static int ppt_load_file(void) {
     char p[160]; snprintf(p, sizeof(p), "%s/Prezentaciya.kpt", KOS_DRIVE_C);
-    FILE* fp = fopen(p, "r"); if (!fp) return 0;
-    int cnt = 0;
-    if (fscanf(fp, "KPT1 %d\n", &cnt) != 1 || cnt < 1 || cnt > PPT_MAX_SLIDES) { fclose(fp); return 0; }
-    memset(&g_ppt, 0, sizeof(g_ppt)); g_ppt.inited = 1;
-    int loaded = 0;
-    for (int i = 0; i < cnt; i++) {
-        unsigned th = 0, ly = 1;
-        if (fscanf(fp, "SLIDE %u %u\n", &th, &ly) != 2) break;
-        g_ppt.slides[i].theme = (uint8_t)(th % 6); g_ppt.slides[i].layout = (uint8_t)(ly % 3);
-        for (int k = 0; k < PPT_FIELDS; k++) {
-            if (!fgets(g_ppt.slides[i].f[k], 76, fp)) g_ppt.slides[i].f[k][0] = 0;
-            size_t l = strlen(g_ppt.slides[i].f[k]);
-            while (l > 0 && (g_ppt.slides[i].f[k][l-1]=='\n'||g_ppt.slides[i].f[k][l-1]=='\r')) g_ppt.slides[i].f[k][--l] = 0;
-        }
-        loaded++;
-    }
-    fclose(fp);
-    if (loaded == 0) return 0;
-    g_ppt.cnt = loaded;
-    strcpy(g_ppt.status, "\307\340\343\360\363\346\345\355\340 \357\360\345\347\345\355\362\340\366\350\377 C:\\Prezentaciya.kpt");
-    return 1;
+    if (access(p, R_OK) != 0) return 0;
+    return ppt_open_path(p, "Prezentaciya.kpt");
 }
 
 static void ppt_init(const char* username) {
     if (ppt_load_file()) return;
     memset(&g_ppt, 0, sizeof(g_ppt)); g_ppt.inited = 1; g_ppt.cnt = 3;
+    snprintf(g_ppt.path, sizeof(g_ppt.path), "%s/Prezentaciya.kpt", KOS_DRIVE_C); strcpy(g_ppt.name, "Prezentaciya.kpt");
     g_ppt.slides[0].theme = 0; g_ppt.slides[0].layout = 0;
     strcpy(g_ppt.slides[0].f[0], "\314\356\377 \357\360\345\347\345\355\362\340\366\350\377 \342 KOS27");
     snprintf(g_ppt.slides[0].f[1], 76, "\317\356\344\343\356\362\356\342\350\353: %.40s", username);
