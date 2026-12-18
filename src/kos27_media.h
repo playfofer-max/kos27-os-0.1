@@ -11,8 +11,8 @@
 static pthread_mutex_t g_cam_mtx = PTHREAD_MUTEX_INITIALIZER;
 static uint32_t g_cam_rgb[CAM_W * CAM_H];
 static int      g_cam_running = 0, g_cam_ok = 0;
-static volatile int g_cam_stop = 0;
-static volatile int g_cam_visible = 1;
+static _Atomic int g_cam_stop     = 0;
+static _Atomic int g_cam_visible  = 1;
 static char     g_cam_name[56]   = "\302\345\341-\352\340\354\345\360\340 \355\345 \340\352\362\350\342\355\340";
 static char     g_cam_status[76] = "\315\340\346\354\350\362\345 \253\302\352\353. \352\340\354\345\360\363\273 \344\353\377 \347\340\357\363\361\352\340.";
 static int      g_photo_seq      = 1;
@@ -32,8 +32,8 @@ static void show_toast(const char* msg, int seconds) {
 }
 
 /* Microphone live meter + WAV voice recorder */
-static volatile int g_mic_level   = 0;
-static volatile int g_mic_monitor = 0;
+static _Atomic int g_mic_level    = 0;
+static _Atomic int g_mic_monitor  = 0;
 static int      g_mic_rec_active  = 0;
 static pid_t    g_mic_rec_pid     = -1;
 static char     g_mic_last_wav[48]= "";
@@ -42,17 +42,22 @@ static int      g_voice_seq       = 1;
 
 static inline uint8_t clamp_u8(int v) { return (uint8_t)(v < 0 ? 0 : (v > 255 ? 255 : v)); }
 
-static void yuyv_to_rgb32(const uint8_t* src, uint32_t* dst, int src_w, int src_h) {
-    for (int y = 0; y < CAM_H; y++) {
-        int sy = (y * src_h) / CAM_H;
-        const uint8_t* row = src + sy * src_w * 2;
-        for (int x = 0; x < CAM_W; x += 2) {
-            int sx = ((x * src_w) / CAM_W) & ~1;
+static void yuyv_to_rgb32(const uint8_t* __restrict__ src, uint32_t* __restrict__ dst, int src_w, int src_h, int stride) {
+    if (src_w < 2 || src_h < 1) return;
+    if (stride < src_w * 2) stride = src_w * 2;
+    uint32_t step_x = ((uint32_t)src_w << 16) / (uint32_t)CAM_W;
+    uint32_t step_y = ((uint32_t)src_h << 16) / (uint32_t)CAM_H;
+    uint32_t fy = 0;
+    for (int y = 0; y < CAM_H; y++, fy += step_y) {
+        const uint8_t* __restrict__ row = src + (size_t)(fy >> 16) * (size_t)stride;
+        uint32_t* __restrict__ drow = dst + (size_t)y * (size_t)CAM_W;
+        uint32_t fx = 0;
+        for (int x = 0; x < CAM_W; x += 2, fx += (step_x << 1)) {
+            int sx = (int)((fx >> 16) & ~1u);
             int y0 = row[sx*2], u = row[sx*2+1]-128, y1 = row[sx*2+2], v = row[sx*2+3]-128;
-            int r0 = y0+((359*v)>>8), g0 = y0-((88*u+183*v)>>8), b0 = y0+((454*u)>>8);
-            int r1 = y1+((359*v)>>8), g1 = y1-((88*u+183*v)>>8), b1 = y1+((454*u)>>8);
-            dst[y*CAM_W+x]   = ((uint32_t)clamp_u8(r0)<<16)|((uint32_t)clamp_u8(g0)<<8)|clamp_u8(b0);
-            dst[y*CAM_W+x+1] = ((uint32_t)clamp_u8(r1)<<16)|((uint32_t)clamp_u8(g1)<<8)|clamp_u8(b1);
+            int rv = (359 * v) >> 8, guv = (88 * u + 183 * v) >> 8, bu = (454 * u) >> 8;
+            drow[x]   = ((uint32_t)clamp_u8(y0 + rv) << 16) | ((uint32_t)clamp_u8(y0 - guv) << 8) | clamp_u8(y0 + bu);
+            drow[x+1] = ((uint32_t)clamp_u8(y1 + rv) << 16) | ((uint32_t)clamp_u8(y1 - guv) << 8) | clamp_u8(y1 + bu);
         }
     }
 }
@@ -96,7 +101,7 @@ static void* cam_capture_thread(void* arg) {
         kos_request_redraw();
         return NULL;
     }
-    int fw = (int)fmt.fmt.pix.width, fh = (int)fmt.fmt.pix.height;
+    int fw = (int)fmt.fmt.pix.width, fh = (int)fmt.fmt.pix.height, fstride = (int)fmt.fmt.pix.bytesperline;
     struct v4l2_requestbuffers req; memset(&req, 0, sizeof(req));
     req.count = 2; req.type = V4L2_BUF_TYPE_VIDEO_CAPTURE; req.memory = V4L2_MEMORY_MMAP;
     if (ioctl(fd, VIDIOC_REQBUFS, &req) < 0 || req.count < 1) {
@@ -122,7 +127,7 @@ static void* cam_capture_thread(void* arg) {
             if (ioctl(fd, VIDIOC_DQBUF, &vb) == 0) {
                 if (vb.index < 2 && bufs[vb.index] && bufs[vb.index] != MAP_FAILED) {
                     pthread_mutex_lock(&g_cam_mtx);
-                    yuyv_to_rgb32((const uint8_t*)bufs[vb.index], g_cam_rgb, fw, fh);
+                    yuyv_to_rgb32((const uint8_t*)bufs[vb.index], g_cam_rgb, fw, fh, fstride);
                     pthread_mutex_unlock(&g_cam_mtx);
                     kos_request_redraw();
                 }
@@ -175,6 +180,7 @@ static void cam_save_photo_bmp(void) {
     int ok = write_rgb32_bmp(full, g_cam_rgb, CAM_W, CAM_H);
     pthread_mutex_unlock(&g_cam_mtx);
     if (ok) { snprintf(g_cam_status, sizeof(g_cam_status), "\324\356\362\356 \361\356\365\360\340\355\345\355\356: C:\\%s", fname); play_sound_async("ding"); }
+    else { strcpy(g_cam_status, "\316\370\350\341\352\340 \361\356\365\360\340\355\345\355\350\377 \364\356\362\356 (\344\350\361\352 \357\356\353\356\355?)."); play_sound_async("error"); }
 }
 
 /* Full-Screen Screenshot Capture (PrintScreen or Tray/Start button -> C:\Screen_001.bmp!) */
@@ -247,10 +253,18 @@ static void mic_monitor_stop(void) {
     pid_t p = g_mic_mon_pid;
     if (p > 0) kill(p, SIGTERM);
 }
+static void mic_rec_stop(void) {
+    if (g_mic_rec_pid > 0) {
+        kill(g_mic_rec_pid, SIGINT);
+        waitpid(g_mic_rec_pid, NULL, 0);
+        g_mic_rec_pid = -1;
+    }
+    g_mic_rec_active = 0;
+}
 static void mic_toggle_record(void) {
     if (g_mic_rec_active) {
-        if (g_mic_rec_pid > 0) { kill(g_mic_rec_pid, SIGINT); waitpid(g_mic_rec_pid, NULL, 0); g_mic_rec_pid = -1; }
-        g_mic_rec_active = 0; snprintf(g_mic_status, sizeof(g_mic_status), "\307\340\357\350\361\374 \361\356\365\360\340\355\345\355\340: C:\\%s", g_mic_last_wav);
+        mic_rec_stop();
+        snprintf(g_mic_status, sizeof(g_mic_status), "\307\340\357\350\361\374 \361\356\365\360\340\355\345\355\340: C:\\%s", g_mic_last_wav);
         play_sound_async("ding"); if (!g_headless) mic_monitor_start(); return;
     }
     mic_monitor_stop(); usleep(50000);
@@ -262,6 +276,7 @@ static void mic_toggle_record(void) {
     if (!g_headless) {
         pid_t pid = fork();
         if (pid == 0) { int dn = open("/dev/null", O_RDWR); if (dn>=0){dup2(dn,0);dup2(dn,1);dup2(dn,2);close(dn);} execlp("arecord","arecord","-q","-f","cd","-t","wav",full,(char*)NULL); _exit(127); }
+        if (pid < 0) { strcpy(g_mic_status, "\316\370\350\341\352\340 \347\340\357\363\361\352\340 \347\340\357\350\361\350 \354\350\352\360\356\364\356\355\340."); play_sound_async("error"); return; }
         g_mic_rec_pid = pid;
     }
     g_mic_rec_active = 1; snprintf(g_mic_status, sizeof(g_mic_status), "\310\344\270\362 \347\340\357\350\361\374 \343\356\353\356\361\340 -> C:\\%s ...", g_mic_last_wav);
@@ -281,9 +296,9 @@ static char     g_imgv_name[48] = "";
 static int imgv_load_bmp_path(const char* full_path, const char* display_name) {
     FILE* f = fopen(full_path, "rb"); if (!f) return 0;
     uint8_t hdr[54]; if (fread(hdr, 1, 54, f) != 54 || hdr[0]!='B' || hdr[1]!='M') { fclose(f); return 0; }
-    uint32_t w = 0, h = 0, off = 54; uint16_t bpp = 0;
-    memcpy(&off, hdr+10, 4); memcpy(&w, hdr+18, 4); memcpy(&h, hdr+22, 4); memcpy(&bpp, hdr+28, 2);
-    if (bpp != 24 || w < 8 || h < 8 || w > 4096 || h > 4096) { fclose(f); return 0; }
+    uint32_t w = 0, h = 0, off = 54, comp = 0; uint16_t bpp = 0;
+    memcpy(&off, hdr+10, 4); memcpy(&w, hdr+18, 4); memcpy(&h, hdr+22, 4); memcpy(&bpp, hdr+28, 2); memcpy(&comp, hdr+30, 4);
+    if (bpp != 24 || comp != 0 || w < 2 || h < 2 || w > 4096 || h > 4096) { fclose(f); return 0; }
     uint32_t stride = (w * 3u + 3u) & ~3u;
     uint8_t* raw = (uint8_t*)malloc((size_t)stride * (size_t)h);
     if (!raw) { fclose(f); return 0; }

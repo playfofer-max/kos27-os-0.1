@@ -17,7 +17,7 @@ export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 apt-get install -y -qq debootstrap parted dosfstools e2fsprogs grub2-common grub-pc-bin grub-efi-amd64-bin curl tar
 
-echo "=== [2/7] Создание образа KOS27 v18.3 (${IMG_SIZE_MB} МБ, авто-расширение до 500 ГБ / 2 ТБ!) ==="
+echo "=== [2/7] Создание образа KOS27 v18.6 (${IMG_SIZE_MB} МБ, авто-расширение до 500 ГБ / 2 ТБ!) ==="
 rm -f "${IMG_NAME}"
 truncate -s "${IMG_SIZE_MB}M" "${IMG_NAME}"
 parted -s "${IMG_NAME}" mklabel msdos
@@ -83,12 +83,17 @@ apt-get install -y -qq --no-install-recommends \
     wine wine64 wine32 libfreetype6:i386 libgnutls30:i386 \
     openjdk-17-jre \
     p7zip-full unrar-free unzip zip bzip2 xz-utils zstd cabextract \
-    python3 python3-pil curl ca-certificates gcc libc6-dev
+    python3 python3-pil curl ca-certificates wmctrl xclip procps locales gcc libc6-dev libx11-dev libxext-dev
 
 # Non-free RAR5 archivers (fallback to unrar-free if unavailable) + Steam installer
 apt-get install -y -qq --no-install-recommends unrar p7zip-rar || true
 # Steam installer (Debian Bookworm contrib — runs under non-root kosuser)
 apt-get install -y -qq --no-install-recommends steam-installer || true
+# Intel Core i5-5200U (Broadwell-U) CPU microcode & official Intel thermal daemon
+apt-get install -y -qq --no-install-recommends intel-microcode thermald || true
+
+# Generate Russian UTF-8 locale so Chromium, Wine, Java, Steam & mpv handle Cyrillic cleanly!
+sed -i '/ru_RU.UTF-8/s/^# //g' /etc/locale.gen && locale-gen ru_RU.UTF-8 >/dev/null 2>&1 || true
 
 # Create dedicated non-root gaming user for Steam with direct 3D GPU & Audio group access
 if ! id -u kosuser >/dev/null 2>&1; then
@@ -119,7 +124,7 @@ cp "/tmp/sing-box-${SING_VER}-linux-amd64/sing-box" "${MNT}/usr/local/bin/sing-b
 chmod +x "${MNT}/usr/local/bin/sing-box"
 rm -rf /tmp/sing-box.tar.gz "/tmp/sing-box-${SING_VER}-linux-amd64"
 
-echo "=== [5/7] Сборка оболочки KOS27 v18.3 (3D Intel HD 5500 + Steam + Wine + Java/TLauncher) ==="
+echo "=== [5/7] Сборка оболочки KOS27 v18.6 (3D Intel HD 5500 + Steam + Wine + Java/TLauncher) ==="
 mkdir -p "${MNT}/usr/share/kos27/sounds" "${MNT}/var/lib/kos27/drive_c/Zagruzki" "${MNT}/tmp/kos_src"
 ln -sfn /var/lib/kos27/drive_c/Zagruzki "${MNT}/home/kosuser/Downloads"
 cp src/*.c src/*.h "${MNT}/tmp/kos_src/"
@@ -144,13 +149,15 @@ cp scripts/kos27-archive.sh      "${MNT}/usr/local/bin/kos27-archive.sh"
 cp scripts/kos27-img2rgb.py      "${MNT}/usr/local/bin/kos27-img2rgb.py"
 cp scripts/kos27-file2txt.py     "${MNT}/usr/local/bin/kos27-file2txt.py"
 cp scripts/kos27-check.sh        "${MNT}/usr/local/bin/kos27-check.sh"
+cp scripts/kos27-desktop-x11.sh  "${MNT}/usr/local/bin/kos27-desktop-x11.sh"
+cp scripts/kos27-xapp.sh         "${MNT}/usr/local/bin/kos27-xapp.sh"
 chmod +x "${MNT}/usr/local/bin/"kos27-*
 
 chroot "${MNT}" /bin/bash -e << 'CHROOT_EOF'
-gcc -O2 -Wall -Wextra -Werror -pthread -I/tmp/kos_src /tmp/kos_src/kos27_shell.c -o /usr/local/bin/kos27-shell
+gcc -O3 -march=broadwell -mtune=broadwell -flto -fno-plt -Wall -Wextra -Werror -pthread -I/tmp/kos_src /tmp/kos_src/kos27_shell.c -lX11 -lXext -o /usr/local/bin/kos27-shell
 chmod +x /usr/local/bin/kos27-shell
 rm -rf /tmp/kos_src
-apt-get purge -y -qq gcc libc6-dev && apt-get autoremove -y -qq
+apt-get purge -y -qq gcc libc6-dev libx11-dev libxext-dev && apt-get autoremove -y -qq
 CHROOT_EOF
 
 echo "=== [6/7] Тихий автозапуск KOS27 (0 следов Linux + RAM-кэш + 3D Xorg) ==="
@@ -165,7 +172,16 @@ EOF
 echo "kos27" > "${MNT}/etc/hostname"
 
 # OS-level speed tuning: RAM-only logs, fewer USB writes, disable useless Debian background timers
-mkdir -p "${MNT}/etc/systemd/journald.conf.d" "${MNT}/etc/sysctl.d"
+mkdir -p "${MNT}/etc/systemd/journald.conf.d" "${MNT}/etc/systemd/system.conf.d" "${MNT}/etc/systemd/logind.conf.d" "${MNT}/etc/sysctl.d"
+cat > "${MNT}/etc/systemd/logind.conf.d/kos27.conf" << 'EOF'
+[Login]
+HandlePowerKey=ignore
+NAutoVTs=2
+EOF
+cat > "${MNT}/etc/systemd/system.conf.d/kos27-fast-shutdown.conf" << 'EOF'
+[Manager]
+DefaultTimeoutStopSec=4s
+EOF
 cat > "${MNT}/etc/systemd/journald.conf.d/kos27.conf" << 'EOF'
 [Journal]
 Storage=volatile
@@ -175,7 +191,7 @@ EOF
 cat > "${MNT}/etc/sysctl.d/99-kos27.conf" << 'EOF'
 kernel.nmi_watchdog=0
 vm.laptop_mode=5
-vm.swappiness=5
+vm.swappiness=10
 vm.dirty_writeback_centisecs=6000
 vm.dirty_background_ratio=10
 vm.dirty_ratio=30
@@ -190,7 +206,7 @@ ln -sf /dev/null "${MNT}/etc/systemd/system/getty@tty1.service"
 cat > "${MNT}/etc/systemd/system/kos27.service" << 'EOF'
 [Unit]
 Description=KOS27 Home Desktop
-After=local-fs.target systemd-user-sessions.service
+After=local-fs.target dbus.service systemd-user-sessions.service
 Wants=NetworkManager.service bluetooth.service
 Conflicts=getty@tty1.service
 
@@ -203,7 +219,7 @@ StandardError=append:/var/log/kos27.log
 TTYPath=/dev/tty1
 TTYReset=yes
 TTYVHangup=yes
-Restart=always
+Restart=on-failure
 RestartSec=1
 
 [Install]
@@ -224,7 +240,7 @@ insmod ext2
 insmod fat
 insmod search_fs_uuid
 
-menuentry "KOS27 v18.3 (HP ProBook - Intel HD 5500 3D Graphics)" {
+menuentry "KOS27 v18.6 (HP ProBook - Intel HD 5500 3D Graphics)" {
     search --no-floppy --fs-uuid --set=root ${ROOT_UUID}
     if [ "\$grub_platform" = "efi" ]; then
         insmod efi_gop
@@ -233,11 +249,11 @@ menuentry "KOS27 v18.3 (HP ProBook - Intel HD 5500 3D Graphics)" {
     else
         set gfxpayload=text
     fi
-    linux /boot/${VMLINUZ} root=UUID=${ROOT_UUID} ro rootwait quiet loglevel=0 rd.udev.log_level=0 udev.log_priority=0 logo.nologo vt.global_cursor_default=0 consoleblank=0 systemd.show_status=false i915.modeset=1 i915.enable_rc6=1 i915.enable_psr=0 i915.enable_fbc=0 i915.enable_dc=0
+    linux /boot/${VMLINUZ} root=UUID=${ROOT_UUID} ro rootwait quiet loglevel=0 rd.udev.log_level=0 udev.log_priority=0 logo.nologo vt.global_cursor_default=0 consoleblank=0 systemd.show_status=false i915.modeset=1 i915.fastboot=1 i915.enable_psr=0 i915.enable_fbc=0 intel_pstate=active
     initrd /boot/${INITRD}
 }
 
-menuentry "KOS27 v18.3 (External HDMI / VGA High-Res - Full HD / 2K / 4K)" {
+menuentry "KOS27 v18.6 (External HDMI / VGA High-Res - Full HD / 2K / 4K)" {
     search --no-floppy --fs-uuid --set=root ${ROOT_UUID}
     if [ "\$grub_platform" = "efi" ]; then
         insmod efi_gop
@@ -246,11 +262,11 @@ menuentry "KOS27 v18.3 (External HDMI / VGA High-Res - Full HD / 2K / 4K)" {
     else
         set gfxpayload=text
     fi
-    linux /boot/${VMLINUZ} root=UUID=${ROOT_UUID} ro rootwait quiet loglevel=0 rd.udev.log_level=0 udev.log_priority=0 logo.nologo vt.global_cursor_default=0 consoleblank=0 systemd.show_status=false video=eDP-1:d i915.modeset=1 i915.enable_rc6=1 i915.enable_psr=0 i915.enable_fbc=0 i915.enable_dc=0
+    linux /boot/${VMLINUZ} root=UUID=${ROOT_UUID} ro rootwait quiet loglevel=0 rd.udev.log_level=0 udev.log_priority=0 logo.nologo vt.global_cursor_default=0 consoleblank=0 systemd.show_status=false video=eDP-1:d i915.modeset=1 i915.fastboot=1 i915.enable_psr=0 i915.enable_fbc=0 intel_pstate=active
     initrd /boot/${INITRD}
 }
 
-menuentry "KOS27 v18.3 (Safe Graphics / VESA-UEFI 2D)" {
+menuentry "KOS27 v18.6 (Safe Graphics / VESA-UEFI 2D)" {
     search --no-floppy --fs-uuid --set=root ${ROOT_UUID}
     insmod all_video
     set gfxpayload=1024x768x32,1024x768,auto
@@ -278,4 +294,4 @@ rm -rf "${APT_CACHE}" 2>/dev/null || true
 sync
 df -h "${MNT}" || true
 ls -lh "${IMG_NAME}"
-echo "ГОТОВО! Образ ${IMG_NAME} (v18.3 Ultra-Low-Power + BSOD + 3D + HDMI/VGA) успешно собран!"
+echo "ГОТОВО! Образ ${IMG_NAME} (v18.6 Ultra-Low-Power + BSOD + 3D + HDMI/VGA) успешно собран!"

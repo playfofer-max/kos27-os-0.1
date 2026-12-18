@@ -1,5 +1,6 @@
 #!/bin/sh
 # Auto-mounts external USB flash drives & secondary HDD/SSD partitions (NTFS/exFAT/FAT32/ext4) as D:, E:, F:, G:
+# Protects ALL EFI System Partitions (including Windows EFI on sda1!) from accidental write/delete.
 CMD="${1:-scan}"
 
 if [ "${CMD}" = "eject" ] && [ -n "${2:-}" ]; then
@@ -21,7 +22,7 @@ def run(cmd):
 root_dev = run(["findmnt", "-n", "-o", "SOURCE", "/"])
 root_base = run(["lsblk", "-no", "PKNAME", root_dev]) if root_dev else ""
 
-raw = run(["lsblk", "-J", "-b", "-o", "NAME,TYPE,SIZE,FSTYPE,LABEL,MOUNTPOINT,PKNAME"])
+raw = run(["lsblk", "-J", "-b", "-o", "NAME,TYPE,SIZE,FSTYPE,LABEL,MOUNTPOINT,PKNAME,PARTTYPE"])
 if not raw:
     raise SystemExit(0)
 
@@ -30,23 +31,31 @@ try:
 except Exception:
     raise SystemExit(0)
 
-def iter_parts(nodes, parent_name=""):
+def iter_mountable(nodes, parent_name=""):
     for n in nodes or []:
         t = n.get("type")
         name = n.get("name") or ""
         pk = n.get("pkname") or parent_name
+        children = n.get("children") or []
         if t == "part":
             yield n, pk
-        if n.get("children"):
-            yield from iter_parts(n["children"], name)
+        elif t == "disk" and not children and (n.get("fstype") or "").strip():
+            # Whole-disk superfloppy USB flash drive (formatted without MBR/GPT partition table)
+            if not name.startswith(("loop", "sr", "zram", "ram")):
+                yield n, name
+        if children:
+            yield from iter_mountable(children, name)
 
 os.makedirs("/media/kos27", exist_ok=True)
 letters = ["D", "E", "F", "G"]
 idx = 0
 
-for node, pk in iter_parts(data.get("blockdevices", [])):
+EFI_PARTTYPES = {"c12a7328-f81f-11d2-ba4b-00a0c93ec93b", "0xef", "ef"}
+EFI_LABELS = {"efi", "system", "esp", "kos27_efi"}
+
+for node, pk in iter_mountable(data.get("blockdevices", [])):
     fstype = (node.get("fstype") or "").strip().lower()
-    if not fstype or fstype == "swap":
+    if not fstype or fstype in ("swap", "crypto_luks", "lvm2_member"):
         continue
     name = node.get("name") or ""
     if not name:
@@ -58,8 +67,12 @@ for node, pk in iter_parts(data.get("blockdevices", [])):
         size = int(node.get("size") or 0)
     except Exception:
         size = 0
-    # Skip EFI System Partition on boot disk
-    if pk and pk == root_base and fstype == "vfat" and size < 268435456:
+    parttype = (node.get("parttype") or "").strip().lower()
+    raw_lbl = (node.get("label") or "").replace("|", " ").strip()
+    # Skip ANY EFI System Partition (boot USB OR internal Windows HDD!) so user never breaks BIOS/Windows boot!
+    if parttype in EFI_PARTTYPES:
+        continue
+    if fstype == "vfat" and size < 314572800 and (pk == root_base or raw_lbl.lower() in EFI_LABELS):
         continue
 
     if idx >= len(letters):
@@ -84,11 +97,15 @@ for node, pk in iter_parts(data.get("blockdevices", [])):
             if subprocess.run(["mount", dev, target], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
                 mounted = True
         if not mounted:
+            try:
+                os.rmdir(target)
+            except Exception:
+                pass
             continue
         mnt = target
 
     idx += 1
     size_mb = size // 1048576
-    lbl = (node.get("label") or "").replace("|", " ").strip() or f"Диск_{letter}"
+    lbl = raw_lbl or f"Диск_{letter}"
     print(f"{letter}|{dev}|{mnt}|{size_mb}|{lbl}")
 PYEOF

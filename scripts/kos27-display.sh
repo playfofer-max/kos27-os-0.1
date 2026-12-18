@@ -1,5 +1,5 @@
 #!/bin/sh
-# KOS27 v17.1 Display Manager — HDMI & VGA High-Resolution (1080p / 2K / 4K) + HDMI Audio
+# KOS27 v18.5 Display Manager — HDMI & VGA High-Resolution (1080p / 2K / 4K) + HDMI Audio
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export HOME=/var/lib/kos27
 export XDG_RUNTIME_DIR=/tmp/runtime-kos27
@@ -143,7 +143,7 @@ if [ "${CMD}" = "status" ]; then
         [ -d "${d}" ] || continue
         [ -r "${d}/status" ] || continue
         base=$(basename "${d}")
-        conn="${base#card?-}"
+        conn="${base#card*-}"
         ctype=$(classify_conn "${conn}")
         st=$(cat "${d}/status" 2>/dev/null || echo "disconnected")
         maxm=""
@@ -170,6 +170,12 @@ if [ "${CMD}" = "apply-drm" ]; then
     [ -n "${4:-}" ] && DISP_AUDIO="$4"
     save_cfg
 
+    if command -v pgrep >/dev/null 2>&1 && pgrep -x Xorg >/dev/null 2>&1; then
+        apply_audio_route "${DISP_AUDIO}" >/dev/null 2>&1 || true
+        echo "OK|X11|${DISP_MODE}"
+        exit 0
+    fi
+
     # Discover internal & connected external DRM connectors
     INT_PATH=""
     EXT_CONN_CNT=0
@@ -177,7 +183,7 @@ if [ "${CMD}" = "apply-drm" ]; then
         [ -d "${d}" ] || continue
         [ -r "${d}/status" ] || continue
         base=$(basename "${d}")
-        conn="${base#card?-}"
+        conn="${base#card*-}"
         ctype=$(classify_conn "${conn}")
         st=$(cat "${d}/status" 2>/dev/null || echo "disconnected")
         if [ "${ctype}" = "LAPTOP" ]; then
@@ -194,7 +200,7 @@ if [ "${CMD}" = "apply-drm" ]; then
         [ -d "${d}" ] || continue
         [ -w "${d}/status" ] || continue
         base=$(basename "${d}")
-        conn="${base#card?-}"
+        conn="${base#card*-}"
         ctype=$(classify_conn "${conn}")
         if [ "${ctype}" != "LAPTOP" ]; then
             if [ "${DISP_MODE}" = "laptop" ]; then
@@ -212,7 +218,7 @@ if [ "${CMD}" = "apply-drm" ]; then
         [ -d "${d}" ] || continue
         [ -r "${d}/status" ] || continue
         base=$(basename "${d}")
-        conn="${base#card?-}"
+        conn="${base#card*-}"
         ctype=$(classify_conn "${conn}")
         if [ "${ctype}" != "LAPTOP" ]; then
             st=$(cat "${d}/status" 2>/dev/null || echo "disconnected")
@@ -257,6 +263,7 @@ if [ "${CMD}" = "apply-drm" ]; then
 fi
 
 if [ "${CMD}" = "apply-xrandr" ]; then
+    export DISPLAY="${DISPLAY:-:0}"
     load_cfg
     command -v xrandr >/dev/null 2>&1 || exit 0
 

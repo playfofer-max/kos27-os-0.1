@@ -85,7 +85,7 @@ static void bsod_render_screen(const char* stop_hex, const char* stop_name, cons
     /* Fill classic BSOD blue background */
     fill_rect(0, 0, g_scr_w, g_scr_h, BSOD_BG);
     fill_rect(0, 0, g_scr_w, 34, BSOD_TOP);
-    draw_text_bold(24, 9, "KOS27 v18.3  -  CRITICAL SYSTEM ERROR (BSOD)", C_WHITE, 0);
+    draw_text_bold(24, 9, "KOS27 v18.6  -  CRITICAL SYSTEM ERROR (BSOD)", C_WHITE, 0);
 
     int mx = g_scr_w >= 1100 ? (g_scr_w - 920) / 2 : 36;
     if (mx < 24) mx = 24;
@@ -173,11 +173,48 @@ static void bsod_show_and_wait(const char* stop_hex, const char* stop_name, cons
     if (g_setup_music_pid > 0) { kill(g_setup_music_pid, SIGTERM); g_setup_music_pid = -1; }
 
     bsod_log_raw(stop_hex, sig_name, addr);
+    /* In X11 mode, real signal crashes must exit immediately so desktop restarts cleanly without Xlib deadlock */
+    if (g_x11_mode && !recoverable) {
+        _exit(139);
+    }
+    if (g_x11_mode && recoverable) x11_raise_fullscreen_overlay(1);
     bsod_render_screen(stop_hex, stop_name, sig_name, addr, recoverable);
 
     if (g_headless) {
         g_in_bsod = 0;
         return;
+    }
+    if (g_x11_mode && g_x11_dpy) {
+        if (g_x11_ov_win) {
+            XGrabKeyboard(g_x11_dpy, g_x11_ov_win, True, GrabModeAsync, GrabModeAsync, CurrentTime);
+        }
+        struct timespec t0; clock_gettime(CLOCK_MONOTONIC, &t0);
+        XEvent xev;
+        for (;;) {
+            XNextEvent(g_x11_dpy, &xev);
+            if (xev.type == Expose) {
+                bsod_render_screen(stop_hex, stop_name, sig_name, addr, recoverable);
+            } else if (xev.type == KeyPress) {
+                int evc = (int)xev.xkey.keycode - 8;
+                if (evc == KEY_ESC && recoverable) {
+                    x11_raise_fullscreen_overlay(0);
+                    g_in_bsod = 0; g_fb_full_dirty = 1; g_need_redraw = 1;
+                    return;
+                }
+                /* Ignore held Ctrl+Alt+B key-repeat right after entering BSOD demo! */
+                struct timespec t1; clock_gettime(CLOCK_MONOTONIC, &t1);
+                long elapsed_ms = (t1.tv_sec - t0.tv_sec) * 1000L + (t1.tv_nsec - t0.tv_nsec) / 1000000L;
+                if (elapsed_ms < 450L) continue;
+                if (evc == KEY_ENTER || evc == KEY_KPENTER || evc == KEY_R) { _exit(1); }
+                if (evc == KEY_B || evc == KEY_P) {
+                    int pf = open("/tmp/kos27_power_exit", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+                    if (pf >= 0) close(pf);
+                    sync();
+                    reboot(evc == KEY_B ? RB_AUTOBOOT : RB_POWER_OFF);
+                    _exit(42);
+                }
+            }
+        }
     }
 
     /* Drain stale input events before waiting */

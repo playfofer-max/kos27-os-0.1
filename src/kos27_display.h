@@ -132,9 +132,20 @@ static void* disp_apply_thread(void* varg) {
                  DISP_MODE_LABELS[mode % 4], DISP_RES_LABELS[res % 6], audio ? "HDMI" : "PCH");
         play_sound_async("notify");
     }
+    pthread_mutex_unlock(&g_disp_mtx);
+    if (!g_headless && g_x11_mode) {
+        pid_t xpid = fork();
+        if (xpid == 0) {
+            int dn = open("/dev/null", O_RDWR);
+            if (dn >= 0) { dup2(dn, 0); dup2(dn, 1); dup2(dn, 2); close(dn); }
+            execl("/usr/local/bin/kos27-display.sh", "kos27-display.sh", "apply-xrandr", (char*)NULL);
+            _exit(127);
+        } else if (xpid > 0) {
+            int st = 0; waitpid(xpid, &st, 0);
+        }
+    }
     g_disp_need_fb_recheck = 1;
     kos_request_redraw();
-    pthread_mutex_unlock(&g_disp_mtx);
     disp_scan_ports();
     return NULL;
 }

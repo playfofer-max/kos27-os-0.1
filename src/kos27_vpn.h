@@ -6,6 +6,7 @@ static pthread_mutex_t g_vpn_mtx = PTHREAD_MUTEX_INITIALIZER;
 static char g_vpn_link[512]   = "";
 static int  g_vpn_connected   = 0;
 static int  g_vpn_busy        = 0;
+static unsigned g_vpn_gen     = 0;
 static char g_vpn_info[80]    = "\316\362\352\353\376\367\345\355\356";
 static char g_vpn_status[112] = "\302\361\362\340\342\374\362\345 \361\361\373\353\352\363 (vless://, vmess://, trojan://, ss://, hy2:// \350\353\350 \357\356\344\357\350\361\352\363)";
 static char g_vpn_ip[48]      = "";
@@ -32,8 +33,11 @@ static void vpn_save_link_to_c(const char* link) {
     if (f) { fprintf(f, "%s\n", link); fflush(f); fdatasync(fileno(f)); fclose(f); }
 }
 
+typedef struct { char link[512]; unsigned gen; } VpnConnArgs;
 static void* vpn_connect_thread(void* varg) {
-    char* link = (char*)varg;
+    VpnConnArgs* va = (VpnConnArgs*)varg;
+    char* link = va->link;
+    unsigned my_gen = va->gen;
     if (g_headless) {
         usleep(20000);
         pthread_mutex_lock(&g_vpn_mtx);
@@ -43,7 +47,7 @@ static void* vpn_connect_thread(void* varg) {
         strcpy(g_vpn_ip, "185.199.108.153");
         kos_request_redraw();
         pthread_mutex_unlock(&g_vpn_mtx);
-        free(link);
+        free(va);
         return NULL;
     }
     vpn_save_link_to_c(link);
@@ -62,11 +66,12 @@ static void* vpn_connect_thread(void* varg) {
             int st = 0; waitpid(pid, &st, 0);
         }
     }
-    free(link);
+    free(va);
     size_t l = strlen(out); while (l > 0 && (out[l-1]=='\n'||out[l-1]=='\r')) out[--l] = 0;
     char out_cp[256]; utf8_to_cp1251(out, out_cp, sizeof(out_cp));
 
     pthread_mutex_lock(&g_vpn_mtx);
+    if (my_gen != g_vpn_gen) { g_vpn_busy = 0; pthread_mutex_unlock(&g_vpn_mtx); return NULL; }
     if (strncmp(out_cp, "OK|", 3) == 0) {
         g_vpn_connected = 1;
         snprintf(g_vpn_info, sizeof(g_vpn_info), "%.76s", out_cp + 3);
@@ -103,26 +108,31 @@ static void vpn_start_connect(void) {
     pthread_mutex_lock(&g_vpn_mtx);
     if (g_vpn_busy) { pthread_mutex_unlock(&g_vpn_mtx); return; }
     if (g_vpn_link[0] == 0) { strcpy(g_vpn_status, "\302\361\362\340\342\374\362\345 \361\361\373\353\352\363 VPN (Ctrl+V) \350\353\350 \347\340\357\350\370\350\362\345 \342 C:\\vpn.txt"); pthread_mutex_unlock(&g_vpn_mtx); play_sound_async("error"); return; }
-    g_vpn_busy = 1; strcpy(g_vpn_status, "\317\356\344\352\353\376\367\345\355\350\345 VPN (sing-box)..."); g_vpn_ip[0] = 0;
-    char* copy = strdup(g_vpn_link);
+    VpnConnArgs* va = (VpnConnArgs*)calloc(1, sizeof(VpnConnArgs));
+    if (!va) { pthread_mutex_unlock(&g_vpn_mtx); return; }
+    g_vpn_busy = 1; g_vpn_gen++; strcpy(g_vpn_status, "\317\356\344\352\353\376\367\345\355\350\345 VPN (sing-box)..."); g_vpn_ip[0] = 0;
+    snprintf(va->link, sizeof(va->link), "%.508s", g_vpn_link);
+    va->gen = g_vpn_gen;
     pthread_mutex_unlock(&g_vpn_mtx);
     pthread_t th;
-    if (pthread_create(&th, NULL, vpn_connect_thread, copy) == 0) pthread_detach(th);
-    else { free(copy); pthread_mutex_lock(&g_vpn_mtx); g_vpn_busy = 0; pthread_mutex_unlock(&g_vpn_mtx); }
+    if (pthread_create(&th, NULL, vpn_connect_thread, va) == 0) pthread_detach(th);
+    else { free(va); pthread_mutex_lock(&g_vpn_mtx); g_vpn_busy = 0; pthread_mutex_unlock(&g_vpn_mtx); }
 }
 
-static void vpn_disconnect(void) {
+static void vpn_disconnect_ex(int silent) {
     if (!g_headless) {
         char* av[] = {"python3", "/usr/local/bin/kos27-vpn.py", "disconnect", NULL};
         spawn_detached(av);
     }
     pthread_mutex_lock(&g_vpn_mtx);
+    g_vpn_gen++;
     g_vpn_connected = 0; g_vpn_busy = 0; g_vpn_ip[0] = 0;
     strcpy(g_vpn_info, "\316\362\352\353\376\367\345\355\356");
     strcpy(g_vpn_status, "VPN \356\362\352\353\376\367\270\355.");
     kos_request_redraw();
     pthread_mutex_unlock(&g_vpn_mtx);
-    play_sound_async("click");
+    if (!silent) play_sound_async("click");
 }
+static void vpn_disconnect(void) { vpn_disconnect_ex(0); }
 
 #endif

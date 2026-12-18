@@ -247,9 +247,10 @@ static void* kosrar_op_thread(void* varg) {
             const char* extr = out + 3;
             const char* base = strrchr(extr, '/');
             base = base ? (base + 1) : extr;
+            char base_cp[64]; utf8_to_cp1251(base, base_cp, (int)sizeof(base_cp));
             snprintf(g_rar_open_ready_path, sizeof(g_rar_open_ready_path), "%.250s", extr);
             snprintf(g_rar_open_ready_name, sizeof(g_rar_open_ready_name), "%.60s", base);
-            snprintf(g_rar_status, sizeof(g_rar_status), "\316\362\352\360\373\362\350\345 \364\340\351\353\340: %.60s", base);
+            snprintf(g_rar_status, sizeof(g_rar_status), "\316\362\352\360\373\362\350\345 \364\340\351\353\340: %.60s", base_cp);
             play_sound_async("ding");
         } else if (op == 3) {
             snprintf(g_rar_status, sizeof(g_rar_status), "%.106s", out_cp + 3);

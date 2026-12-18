@@ -23,7 +23,8 @@ WM_PID=$!
 
 DIR=$(dirname "${TARGET}")
 cd "${DIR}" 2>/dev/null || true
-java -Xms512M -Xmx4G -jar "${TARGET}" >/var/log/kos27-java.log 2>&1 || true
+MEM_MB=$(awk '/^MemTotal:/{print int($2/1024); exit}' /proc/meminfo 2>/dev/null || echo 2048); JMAX=$((MEM_MB / 2)); [ "${JMAX}" -lt 512 ] && JMAX=512; [ "${JMAX}" -gt 4096 ] && JMAX=4096
+java -Xms256M -Xmx"${JMAX}M" -jar "${TARGET}" >/var/log/kos27-java.log 2>&1 || true
 
 kill "${WM_PID}" 2>/dev/null || true
 EOF

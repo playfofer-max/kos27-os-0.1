@@ -202,7 +202,7 @@ static void ext_drive_eject(int idx) {
 
 /* ---------------- 3. Real Trash (\312\356\360\347\350\355\340) ---------------- */
 #define TRASH_MAX 32
-static char g_trash_items[TRASH_MAX][52];
+static char g_trash_items[TRASH_MAX][128];
 static int  g_trash_cnt = 0, g_trash_sel = 0;
 static char g_trash_status[80] = "\302\373\341\345\360\350\362\345 \364\340\351\353 \344\353\377 \342\356\361\361\362\340\355\356\342\353\345\355\350\377 \350\353\350 \356\367\350\361\362\352\350 \352\356\360\347\350\355\373.";
 
@@ -212,7 +212,7 @@ static void trash_refresh(void) {
     struct dirent* e;
     while ((e = readdir(d)) != NULL && g_trash_cnt < TRASH_MAX) {
         if (e->d_name[0] == '.') continue;
-        snprintf(g_trash_items[g_trash_cnt++], 52, "%.50s", e->d_name);
+        snprintf(g_trash_items[g_trash_cnt++], 128, "%.126s", e->d_name);
     }
     closedir(d);
     if (g_trash_sel >= g_trash_cnt) g_trash_sel = 0;
@@ -220,7 +220,7 @@ static void trash_refresh(void) {
 
 static int trash_move_file(const char* src_path, const char* base_name) {
     mkdir(KOS_TRASH_DIR, 0755);
-    char dst[256]; snprintf(dst, sizeof(dst), "%s/%.50s", KOS_TRASH_DIR, base_name);
+    char dst[256]; snprintf(dst, sizeof(dst), "%s/%.126s", KOS_TRASH_DIR, base_name);
     if (rename(src_path, dst) == 0) { trash_refresh(); return 1; }
     /* Cross-filesystem fallback (e.g. from D: USB stick -> copy & unlink) */
     FILE* fi = fopen(src_path, "rb"); if (!fi) return 0;
@@ -241,6 +241,7 @@ static void trash_restore_sel(void) {
     char src[256], dst[256];
     snprintf(src, sizeof(src), "%s/%s", KOS_TRASH_DIR, g_trash_items[g_trash_sel]);
     snprintf(dst, sizeof(dst), "%s/%s", KOS_DRIVE_C, g_trash_items[g_trash_sel]);
+    if (access(dst, F_OK) == 0) snprintf(dst, sizeof(dst), "%s/Restored_%.110s", KOS_DRIVE_C, g_trash_items[g_trash_sel]);
     if (rename(src, dst) == 0) {
         snprintf(g_trash_status, sizeof(g_trash_status), "\302\356\361\361\362\340\355\356\342\353\345\355\356 \342 C:\\%.40s", g_trash_items[g_trash_sel]);
         trash_refresh(); play_sound_async("ding");
@@ -255,7 +256,7 @@ static void trash_delete_sel(void) {
 
 static void trash_empty_all(void) {
     for (int i = 0; i < g_trash_cnt; i++) {
-        char src[256]; snprintf(src, sizeof(src), "%s/%.50s", KOS_TRASH_DIR, g_trash_items[i]);
+        char src[256]; snprintf(src, sizeof(src), "%s/%.126s", KOS_TRASH_DIR, g_trash_items[i]);
         unlink(src);
     }
     trash_refresh(); strcpy(g_trash_status, "\312\356\360\347\350\355\340 \357\356\353\355\356\361\362\374\376 \356\367\350\371\345\355\340."); play_sound_async("ding");
@@ -263,7 +264,7 @@ static void trash_empty_all(void) {
 
 /* ---------------- 4. Media Player (MP3 / WAV / OGG / FLAC / MP4 / MKV via mpv) ---------------- */
 #define MED_MAX 24
-typedef struct { char name[52], full[200]; int is_video; } MediaTrack;
+typedef struct { char name[52], full[256]; int is_video; } MediaTrack;
 static MediaTrack g_med_list[MED_MAX];
 static int   g_med_cnt = 0, g_med_sel = 0, g_med_playing = 0;
 static pid_t g_med_pid = -1;
@@ -279,7 +280,6 @@ static int is_audio_ext(const char* fn) {
 }
 static int is_video_ext(const char* fn) {
     size_t l = strlen(fn); if (l < 4) return 0;
-    if (l >= 4 && strcasecmp(fn + l - 3, ".ts") == 0) return 1;
     if (l < 5) return 0;
     const char* e = fn + l - 4;
     return (strcasecmp(e,".mp4")==0 || strcasecmp(e,".mkv")==0 || strcasecmp(e,".avi")==0 ||
@@ -297,7 +297,7 @@ static void media_scan_dir(const char* dir) {
         if (!av && !vv) continue;
         MediaTrack* t = &g_med_list[g_med_cnt++];
         snprintf(t->name, sizeof(t->name), "%.50s", e->d_name);
-        snprintf(t->full, sizeof(t->full), "%.130s/%.50s", dir, e->d_name);
+        snprintf(t->full, sizeof(t->full), "%.120s/%.130s", dir, e->d_name);
         t->is_video = vv ? 1 : 0;
     }
     closedir(d);
@@ -313,26 +313,72 @@ static void media_refresh(void) {
     pthread_mutex_unlock(&g_ext_mtx);
     /* Also include built-in demo studio sounds so player is immediately testable! */
     if (g_med_cnt == 0) {
-        snprintf(g_med_list[0].name, 52, "\317\360\350\342\345\362\361\362\342\350\345 KOS27 (startup.wav)");
-        snprintf(g_med_list[0].full, 200, "%s/startup.wav", KOS_SOUNDS_DIR);
+        snprintf(g_med_list[0].name, 52, "\314\363\347\373\352\340 \363\361\362\340\355\356\342\352\350 (setup_music.m4a)");
+        snprintf(g_med_list[0].full, 200, "%s/setup_music.m4a", KOS_SOUNDS_DIR);
         g_med_list[0].is_video = 0;
-        snprintf(g_med_list[1].name, 52, "\307\340\342\345\360\370\345\355\350\345 KOS27 (shutdown.wav)");
-        snprintf(g_med_list[1].full, 200, "%s/shutdown.wav", KOS_SOUNDS_DIR);
+        snprintf(g_med_list[1].name, 52, "\317\360\350\342\345\362\361\362\342\350\345 KOS27 (startup.wav)");
+        snprintf(g_med_list[1].full, 200, "%s/startup.wav", KOS_SOUNDS_DIR);
         g_med_list[1].is_video = 0;
-        g_med_cnt = 2;
+        snprintf(g_med_list[2].name, 52, "\307\340\342\345\360\370\345\355\350\345 KOS27 (shutdown.wav)");
+        snprintf(g_med_list[2].full, 200, "%s/shutdown.wav", KOS_SOUNDS_DIR);
+        g_med_list[2].is_video = 0;
+        g_med_cnt = 3;
     }
     if (g_med_sel >= g_med_cnt) g_med_sel = 0;
 }
 
 static void media_stop(void) {
-    if (g_med_pid > 0) { kill(g_med_pid, SIGTERM); waitpid(g_med_pid, NULL, WNOHANG); g_med_pid = -1; }
-    if (!g_headless) { char* av[] = {"pkill","-x","mpv",NULL}; spawn_detached(av); }
+    if (g_med_pid > 0) {
+        pid_t p = g_med_pid;
+        g_med_pid = -1;
+        kill(p, SIGTERM);
+        int st = 0;
+        for (int k = 0; k < 12; k++) {
+            if (waitpid(p, &st, WNOHANG) != 0) { p = -1; break; }
+            usleep(10000);
+        }
+        if (p > 0) { kill(p, SIGKILL); waitpid(p, &st, 0); }
+    }
     g_med_playing = 0;
     strcpy(g_med_status, "\302\356\361\357\360\356\350\347\342\345\344\345\355\350\345 \356\361\362\340\355\356\342\353\345\355\356.");
 }
 
-/* Forward declaration for fullscreen video launcher */
 static void launch_fullscreen_video(const char* full_path);
+
+static void media_spawn_audio_player(const char* full_path) {
+    if (g_headless || !full_path || !full_path[0]) return;
+    size_t l = strlen(full_path);
+    int is_wav = (l > 4 && strcasecmp(full_path + l - 4, ".wav") == 0);
+
+    char backend[16] = "pulse", card[8] = "0";
+    read_sysfs_str("/tmp/kos27_audio_backend", backend, sizeof(backend));
+    audio_get_card(card, sizeof(card));
+    int use_alsa = (strcmp(backend, "alsa") == 0);
+    char alsa_dev[40];
+    snprintf(alsa_dev, sizeof(alsa_dev), "--audio-device=alsa/plughw:%s,0", card);
+
+    pid_t pid = fork();
+    if (pid == 0) {
+        int dn = open("/dev/null", O_RDWR);
+        int lf = open("/var/log/kos27-media.log", O_WRONLY | O_CREAT | O_APPEND, 0644);
+        if (dn >= 0) { dup2(dn, 0); dup2(dn, 1); close(dn); }
+        if (lf >= 0) { dup2(lf, 2); close(lf); }
+        if (use_alsa) {
+            unsetenv("PULSE_SERVER");
+            if (is_wav) execlp("aplay", "aplay", "-q", full_path, (char*)NULL);
+            execlp("mpv", "mpv", "--no-video", "--no-terminal",
+                   "--ao=alsa", alsa_dev, "--volume=95", full_path, (char*)NULL);
+        } else {
+            if (is_wav) execlp("aplay", "aplay", "-q", full_path, (char*)NULL);
+            execlp("mpv", "mpv", "--no-video", "--no-terminal",
+                   "--ao=pulse,alsa", "--volume=95", full_path, (char*)NULL);
+        }
+        execlp("aplay", "aplay", "-q", full_path, (char*)NULL);
+        _exit(127);
+    } else if (pid > 0) {
+        g_med_pid = pid;
+    }
+}
 
 static void media_play_selected(void) {
     if (g_med_cnt <= 0 || g_med_sel >= g_med_cnt) return;
@@ -343,16 +389,7 @@ static void media_play_selected(void) {
         snprintf(g_med_status, sizeof(g_med_status), "\302\350\344\345\356 \357\360\356\361\354\356\362\360\345\355\356: %.42s", t->name);
         return;
     }
-    if (!g_headless) {
-        pid_t pid = fork();
-        if (pid == 0) {
-            int dn = open("/dev/null", O_RDWR); if (dn>=0){dup2(dn,0);dup2(dn,1);dup2(dn,2);close(dn);}
-            execlp("mpv", "mpv", "--no-video", "--really-quiet", t->full, (char*)NULL);
-            execlp("aplay", "aplay", "-q", t->full, (char*)NULL);
-            _exit(127);
-        }
-        g_med_pid = pid;
-    }
+    media_spawn_audio_player(t->full);
     g_med_playing = 1;
     snprintf(g_med_status, sizeof(g_med_status), "\310\343\360\340\345\362: %.56s", t->name);
 }
@@ -360,16 +397,7 @@ static void media_play_selected(void) {
 static void media_play_direct(const char* full_path, const char* display_name) {
     if (!full_path || !full_path[0]) return;
     media_stop();
-    if (!g_headless) {
-        pid_t pid = fork();
-        if (pid == 0) {
-            int dn = open("/dev/null", O_RDWR); if (dn>=0){dup2(dn,0);dup2(dn,1);dup2(dn,2);close(dn);}
-            execlp("mpv", "mpv", "--no-video", "--really-quiet", full_path, (char*)NULL);
-            execlp("aplay", "aplay", "-q", full_path, (char*)NULL);
-            _exit(127);
-        }
-        g_med_pid = pid;
-    }
+    media_spawn_audio_player(full_path);
     g_med_playing = 1;
     snprintf(g_med_status, sizeof(g_med_status), "\310\343\360\340\345\362: %.56s", display_name ? display_name : full_path);
 }
@@ -457,7 +485,7 @@ static void* inst_run_thread(void* varg) {
                     fclose(fp);
                 } else close(pfd[0]);
                 int st = 0;
-                if (waitpid(pid, &st, 0) > 0 && WIFEXITED(st) && WEXITSTATUS(st) == 0 && strcmp(out, "OK") == 0) ok = 1;
+                if (waitpid(pid, &st, 0) > 0 && WIFEXITED(st) && WEXITSTATUS(st) == 0 && strncmp(out, "OK", 2) == 0) ok = 1;
             } else {
                 close(pfd[0]); close(pfd[1]);
             }
@@ -492,6 +520,7 @@ static void inst_start_install(void) {
     g_inst_busy = 1;
     strcpy(g_inst_status, "\310\344\270\362 \363\361\362\340\355\356\342\352\340 KOS27 \355\340 \342\345\361\374 \344\350\361\352 (2-4 \354\350\355)... \315\345 \342\373\352\353\376\367\340\351\362\345 \355\356\363\362\341\363\352!");
     char* dev = strdup(g_inst_disks[g_inst_sel].dev);
+    if (!dev) { g_inst_busy = 0; pthread_mutex_unlock(&g_inst_mtx); return; }
     pthread_mutex_unlock(&g_inst_mtx);
     pthread_t th;
     if (pthread_create(&th, NULL, inst_run_thread, dev) == 0) pthread_detach(th);

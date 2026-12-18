@@ -14,7 +14,7 @@ WM_PID=$!
 
 GPU_FLAGS="--disable-gpu"
 if [ -e /dev/dri/card0 ] && ! grep -qw nomodeset /proc/cmdline 2>/dev/null; then
-    GPU_FLAGS="--ignore-gpu-blocklist --enable-gpu-rasterization --enable-zero-copy --enable-features=VaapiVideoDecoder"
+    GPU_FLAGS="--ignore-gpu-blocklist --enable-gpu-rasterization --enable-zero-copy --enable-features=VaapiVideoDecoder,VaapiIgnoreDriverChecks --renderer-process-limit=4"
 fi
 
 mkdir -p /tmp/kos27_chrome_cache

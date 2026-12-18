@@ -26,7 +26,7 @@ def resolve_subscription(link: str) -> str:
         return link
     req = urllib.request.Request(link, headers={"User-Agent": "KOS27-VPN/14"})
     with urllib.request.urlopen(req, timeout=10) as resp:
-        raw = resp.read().decode("utf-8", errors="ignore").strip()
+        raw = resp.read(524288).decode("utf-8", errors="ignore").strip()
     schemes = ("vless://", "vmess://", "trojan://", "ss://", "hysteria2://", "hy2://")
     text = raw
     if not any(s in raw for s in schemes):
@@ -86,6 +86,7 @@ def parse_link(raw_link: str):
         tls, tr = parse_transport_and_tls(q, host, False)
         if tls: out["tls"] = tls
         if tr: out["transport"] = tr
+        if not host or not (1 <= int(port) <= 65535): raise ValueError("Неверный адрес или порт VLESS")
         return out, "VLESS", host, port
 
     if link.startswith("trojan://"):
@@ -98,6 +99,7 @@ def parse_link(raw_link: str):
         tls, tr = parse_transport_and_tls(q, host, True)
         if tls: out["tls"] = tls
         if tr: out["transport"] = tr
+        if not host or not (1 <= int(port) <= 65535): raise ValueError("Неверный адрес или порт Trojan")
         return out, "Trojan", host, port
 
     if link.startswith("vmess://"):
@@ -155,6 +157,11 @@ def parse_link(raw_link: str):
             "server": host, "server_port": port, "password": pwd,
             "tls": {"enabled": True, "server_name": sni, "insecure": q.get("insecure", ["0"])[0] in ("1", "true")},
         }
+        obfs = q.get("obfs", [""])[0]
+        if obfs and obfs != "none":
+            out["obfs"] = {"type": obfs, "password": q.get("obfs-password", [""])[0]}
+        if not host or not (1 <= int(port) <= 65535):
+            raise ValueError("Неверный адрес или порт Hysteria2")
         return out, "Hysteria2", host, port
 
     raise ValueError("Неизвестный формат ссылки (нужно vless://, vmess://, trojan://, ss://, hy2:// или https://)")
@@ -244,9 +251,13 @@ def main():
             print("OFF|Отключено")
         return
     if cmd == "parse-test" and len(sys.argv) >= 3:
-        out, proto, host, port = parse_link(sys.argv[2])
-        cfg = build_singbox_config(out)
-        print(f"OK|{proto}|{host}:{port}|inbounds={len(cfg['inbounds'])}")
+        try:
+            out, proto, host, port = parse_link(sys.argv[2])
+            cfg = build_singbox_config(out)
+            print(f"OK|{proto}|{host}:{port}|inbounds={len(cfg['inbounds'])}")
+        except Exception as e:
+            print(f"ERR|{e}")
+            sys.exit(1)
         return
     if cmd == "connect" and len(sys.argv) >= 3:
         raw = sys.argv[2].strip()

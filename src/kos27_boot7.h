@@ -58,22 +58,25 @@ static void boot7_draw_glow_orb(int cx, int cy, int rad, uint32_t col, int inten
     if (x1 >= g_scr_w) x1 = g_scr_w - 1;
     if (y1 >= g_scr_h) y1 = g_scr_h - 1;
 
+    uint32_t inv_r2   = (256u << 16) / (uint32_t)r2;
+    int      int_fp8  = (intensity_pct * 256) / 100;
+    int      core_fp8 = (intensity_pct * 256) / 40;
     for (int y = y0; y <= y1; y++) {
         int dy = y - cy;
         int dy2 = dy * dy;
-        uint32_t* row = g_backbuf + (size_t)y * (size_t)g_scr_w;
+        uint32_t* __restrict__ row = g_backbuf + (size_t)y * (size_t)g_scr_w;
         for (int x = x0; x <= x1; x++) {
             int dx = x - cx;
             int d2 = dx * dx + dy2;
             if (d2 >= r2) continue;
-            /* Cubic-like soft glow falloff with bright white-hot core */
-            int t = 256 - (d2 * 256) / r2;
+            /* Division-free fixed-point falloff for Broadwell AVX2/ALU throughput */
+            int t = 256 - (int)(((uint32_t)d2 * inv_r2) >> 16);
             int fall = (t * t) >> 8;
-            int k = (fall * intensity_pct) / 100;
-            int core = (t > 192) ? (((t - 192) * intensity_pct) / 40) : 0;
-            int ar = (cr * k) / 256 + core;
-            int ag = (cg * k) / 256 + core;
-            int ab = (cb * k) / 256 + core;
+            int k = (fall * int_fp8) >> 8;
+            int core = (t > 192) ? (((t - 192) * core_fp8) >> 8) : 0;
+            int ar = ((cr * k) >> 8) + core;
+            int ag = ((cg * k) >> 8) + core;
+            int ab = ((cb * k) >> 8) + core;
             row[x] = boot7_add_rgb(row[x], ar, ag, ab);
         }
     }
@@ -215,7 +218,7 @@ static void boot7_render_frame(int f, int total) {
         uint32_t tcol = boot7_scale_rgb(0x00F2F6FFu, txt_pct);
         boot7_draw_text_2x(cx - tw / 2, cy + 104, title, tcol);
 
-        const char* sub = "\251 KOS27 Operating System v18.3  |  HP ProBook 420 G2";
+        const char* sub = "\251 KOS27 Operating System v18.6  |  HP ProBook 420 G2";
         int sw = text_width(sub, 0);
         uint32_t scol = boot7_scale_rgb(0x006C829Cu, txt_pct);
         draw_text(cx - sw / 2, g_scr_h - 42, sub, scol, 0);
@@ -223,7 +226,8 @@ static void boot7_render_frame(int f, int total) {
 }
 
 static void boot7_play_splash(void) {
-    if (g_headless || !g_fb_map || !g_backbuf) return;
+    if (g_headless || (!g_fb_map && !g_x11_mode) || !g_backbuf) return;
+    if (g_x11_mode) x11_raise_fullscreen_overlay(1);
     const int TOTAL_FRAMES = 186; /* ~3.1 seconds at 60 FPS */
     int cx = g_scr_w / 2, cy = g_scr_h / 2 - 42;
     /* Clear full screen black once */
@@ -248,6 +252,7 @@ static void boot7_play_splash(void) {
         if (f <= 28 || f >= TOTAL_FRAMES - 26) {
             fb_blit_rect(0, g_scr_h - 52, g_scr_w, 48);
         }
+        if (g_x11_mode && g_x11_dpy) XFlush(g_x11_dpy);
 
         clock_gettime(CLOCK_MONOTONIC, &t1);
         long used_us = (t1.tv_sec - t0.tv_sec) * 1000000L + (t1.tv_nsec - t0.tv_nsec) / 1000L;
@@ -256,6 +261,7 @@ static void boot7_play_splash(void) {
     g_fb_full_dirty = 1;
     g_drawn_cx = -100;
     g_drawn_cy = -100;
+    if (g_x11_mode) x11_raise_fullscreen_overlay(0);
 }
 
 #endif

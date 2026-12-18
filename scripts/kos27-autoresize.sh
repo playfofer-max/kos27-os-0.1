@@ -14,6 +14,7 @@ if command -v growpart >/dev/null 2>&1; then
     ionice -c 3 nice -n 19 growpart "${DISK}" "${PART}" >/dev/null 2>&1 || true
 fi
 partprobe "${DISK}" >/dev/null 2>&1 || true
-ionice -c 3 nice -n 19 resize2fs "${ROOT_DEV}" >/dev/null 2>&1 || true
-mkdir -p /var/lib/kos27
-touch /var/lib/kos27/.disk_resized_ok 2>/dev/null || true
+if ionice -c 3 nice -n 19 resize2fs "${ROOT_DEV}" >/dev/null 2>&1; then
+    mkdir -p /var/lib/kos27
+    touch /var/lib/kos27/.disk_resized_ok 2>/dev/null || true
+fi

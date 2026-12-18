@@ -1,5 +1,5 @@
 #!/bin/sh
-# KOS27 v18.3 KOSRAR — Universal Archive Manager Engine (WinRAR Analog: ZIP/RAR/RAR5/7Z/TAR/ISO/CAB/DEB/APK)
+# KOS27 v18.6 KOSRAR — Universal Archive Manager Engine (WinRAR Analog: ZIP/RAR/RAR5/7Z/TAR/ISO/CAB/DEB/APK)
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export LANG=C.UTF-8
 
@@ -30,7 +30,7 @@ if [ "${CMD}" = "pack" ]; then
     BASE=$(basename "${SRC}")
     mkdir -p "$(dirname "${DEST_ZIP}")"
     if command -v zip >/dev/null 2>&1; then
-        ( cd "${PARENT}" && zip -r -q "${DEST_ZIP}" "${BASE}" ) && { echo "OK|Создан архив: $(basename "${DEST_ZIP}")"; exit 0; }
+        ( cd "${PARENT}" && zip -r -q "${DEST_ZIP}" -- "${BASE}" ) && { echo "OK|Создан архив: $(basename "${DEST_ZIP}")"; exit 0; }
     fi
     if command -v 7z >/dev/null 2>&1; then
         ( cd "${PARENT}" && 7z a -tzip -bso0 -bsp0 "${DEST_ZIP}" -- "${BASE}" ) && { echo "OK|Создан архив: $(basename "${DEST_ZIP}")"; exit 0; }
@@ -48,9 +48,9 @@ if [ "${CMD}" = "list" ]; then
             tar -tvf "${ARC}" 2>/dev/null | awk '{
                 t = (substr($1,1,1) == "d") ? "D" : "F";
                 sz = $3 + 0;
-                name = "";
-                for (i = 6; i <= NF; i++) name = (name == "" ? $i : name " " $i);
-                if (name != "") print t "|" sz "|" name;
+                line = $0;
+                for (i = 0; i < 5; i++) sub(/^[[:space:]]*[^[:space:]]+[[:space:]]+/, "", line);
+                if (line != "") print t "|" sz "|" line;
             }' | head -n 200
             exit 0
             ;;
@@ -207,7 +207,8 @@ if [ "${CMD}" = "extract-one" ]; then
             if command -v 7z >/dev/null 2>&1 && 7z x -y -o"${OUT}" "${ARC}" -- "${ENTRY}" >/dev/null 2>&1 && [ -f "${OUT}/${ENTRY}" ]; then
                 echo "OK|${OUT}/${ENTRY}"; exit 0
             fi
-            if command -v unzip >/dev/null 2>&1 && unzip -o -qq "${ARC}" "${ENTRY}" -d "${OUT}" >/dev/null 2>&1 && [ -f "${OUT}/${ENTRY}" ]; then
+            ESC_ENT=$(printf '%s' "${ENTRY}" | sed 's/\[/\\[/g; s/\]/\\]/g; s/\*/\\*/g; s/?/\\?/g')
+            if command -v unzip >/dev/null 2>&1 && unzip -o -qq "${ARC}" "${ESC_ENT}" -d "${OUT}" >/dev/null 2>&1 && [ -f "${OUT}/${ENTRY}" ]; then
                 echo "OK|${OUT}/${ENTRY}"; exit 0
             fi
             ;;

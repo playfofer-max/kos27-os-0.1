@@ -119,7 +119,7 @@ static void* bt_op_thread(void* varg) {
     memcpy(g_bt_devs, tmp, sizeof(tmp)); g_bt_cnt = cnt; if (g_bt_sel >= cnt) g_bt_sel = 0;
     g_bt_connected = conn; snprintf(g_bt_cur_name, sizeof(g_bt_cur_name), "%.42s", cname);
     if (act == 0) {
-        if (ok || conn) { strcpy(g_bt_status, "\323\361\362\360\356\351\361\362\342\356 Bluetooth \357\356\344\352\353\376\367\345\355\356!"); play_sound_async("connect"); }
+        if (ok) { strcpy(g_bt_status, "\323\361\362\360\356\351\361\362\342\356 Bluetooth \357\356\344\352\353\376\367\345\355\356!"); play_sound_async("connect"); }
         else { strcpy(g_bt_status, "\315\345 \363\344\340\353\356\361\374 \357\356\344\352\353\376\367\350\362\374\361\377. \302\352\353\376\367\350\362\345 \361\356\357\360\377\346\345\355\350\345 \355\340 \363\361\362\360\356\351\361\362\342\345."); play_sound_async("error"); }
     } else if (act == 1) {
         strcpy(g_bt_status, "\323\361\362\360\356\351\361\362\342\356 \356\362\352\353\376\367\345\355\356."); play_sound_async("click");

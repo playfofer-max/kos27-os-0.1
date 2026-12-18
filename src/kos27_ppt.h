@@ -41,9 +41,11 @@ static void ppt_save_file(void) {
         fprintf(fp, "SLIDE %u %u\n", g_ppt.slides[i].theme, g_ppt.slides[i].layout);
         for (int k = 0; k < PPT_FIELDS; k++) fprintf(fp, "%s\n", g_ppt.slides[i].f[k]);
     }
-    fflush(fp); fdatasync(fileno(fp)); fclose(fp);
-    strcpy(g_ppt.status, "\321\356\365\360\340\355\345\355\356 \355\340 \344\350\361\352: C:\\Prezentaciya.kpt");
-    play_sound_async("ding");
+    int ok = (fflush(fp) == 0);
+    if (ok) fdatasync(fileno(fp));
+    if (fclose(fp) != 0) ok = 0;
+    if (ok) { strcpy(g_ppt.status, "\321\356\365\360\340\355\345\355\356 \355\340 \344\350\361\352: C:\\Prezentaciya.kpt"); play_sound_async("ding"); }
+    else    { strcpy(g_ppt.status, "\316\370\350\341\352\340 \361\356\365\360\340\355\345\355\350\377 \357\360\345\347\345\355\362\340\366\350\350!"); play_sound_async("error"); }
 }
 
 static int ppt_load_file(void) {

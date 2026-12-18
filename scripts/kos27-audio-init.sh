@@ -1,5 +1,5 @@
 #!/bin/sh
-# KOS27 v18.3 Bulletproof Audio Init for HP ProBook 420 G2 (Guarantees Sound During Setup & Desktop!)
+# KOS27 v18.6 Bulletproof Audio Init for HP ProBook 420 G2 (Guarantees Sound During Setup & Desktop!)
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export HOME=/var/lib/kos27
 export XDG_RUNTIME_DIR=/tmp/runtime-kos27
@@ -132,4 +132,5 @@ else
 fi
 
 echo "KOS27 Audio Ready: card=${CARD} backend=$(cat /tmp/kos27_audio_backend) sink=${REAL_SINK:-alsa_dmix} pa_ok=${PA_OK}"
+chmod 644 /etc/asound.conf /tmp/kos27_audio_card /tmp/kos27_audio_backend 2>/dev/null || true
 touch /tmp/kos27_audio_ready 2>/dev/null || true

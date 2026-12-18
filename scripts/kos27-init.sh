@@ -1,11 +1,12 @@
 #!/bin/sh
-# Silent KOS27 v18.3 (3D Intel HD 5500 + Gaming) Launcher — HP ProBook 420 G2 Smooth Graphics + Real PCH Audio + 0 Linux traces
+# Silent KOS27 v18.6 Launcher — Boot Splash + Setup + Live X11 Windowed Desktop (with /dev/fb0 fallback)
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export HOME=/var/lib/kos27
 export XDG_RUNTIME_DIR=/tmp/runtime-kos27
 export PULSE_RUNTIME_PATH=/tmp/runtime-kos27/pulse
 mkdir -p "${XDG_RUNTIME_DIR}" /var/log
 chmod 700 "${XDG_RUNTIME_DIR}"
+rm -f /tmp/kos27_power_exit /tmp/kos27_x11_started 2>/dev/null || true
 
 dmesg -n 1 2>/dev/null || true
 setterm -cursor off -blank 0 -powerdown 0 </dev/tty1 >/dev/tty1 2>/dev/null || true
@@ -19,6 +20,27 @@ printf '\033[?25l\033[2J\033[H' >/dev/tty1 2>/dev/null || true
   rfkill unblock wifi 2>/dev/null || true
   rfkill unblock bluetooth 2>/dev/null || true
   bluetoothctl power on 2>/dev/null || true
+
+  # Intel Core i5-5200U (Broadwell-U 15W) idle efficiency + compressed ZRAM swap (0 USB/HDD wear!)
+  for g in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do
+      [ -w "${g}" ] && echo powersave > "${g}" 2>/dev/null || true
+  done
+  [ -w /sys/devices/system/cpu/intel_pstate/min_perf_pct ] && echo 18 > /sys/devices/system/cpu/intel_pstate/min_perf_pct 2>/dev/null || true
+  for h in /sys/class/scsi_host/host*/link_power_management_policy; do
+      [ -w "${h}" ] && echo med_power_with_dipm > "${h}" 2>/dev/null || true
+  done
+  if [ ! -e /dev/zram0 ] || ! grep -q zram0 /proc/swaps 2>/dev/null; then
+      modprobe zram num_devices=1 2>/dev/null || true
+      if [ -w /sys/block/zram0/disksize ]; then
+          MEM_KB=$(awk '/^MemTotal:/{print $2; exit}' /proc/meminfo 2>/dev/null || echo 0)
+          Z_BYTES=$(( (MEM_KB * 35 / 100) * 1024 ))
+          if [ "${Z_BYTES}" -gt 268435456 ] 2>/dev/null; then
+              echo zstd > /sys/block/zram0/comp_algorithm 2>/dev/null || echo lz4 > /sys/block/zram0/comp_algorithm 2>/dev/null || true
+              echo "${Z_BYTES}" > /sys/block/zram0/disksize 2>/dev/null || true
+              mkswap /dev/zram0 >/dev/null 2>&1 && swapon -p 100 /dev/zram0 >/dev/null 2>&1 || true
+          fi
+      fi
+  fi
 ) &
 
 # Run disk auto-resize lazily after boot so USB flash never freezes the UI
@@ -54,9 +76,34 @@ if ! grep -qw nomodeset /proc/cmdline 2>/dev/null && [ -d /sys/module/i915 ]; th
     done
 fi
 
+X11_FAILS=0
 while true; do
-    /usr/local/bin/kos27-shell
-    RC=$?
-    [ "${RC}" -eq 42 ] && break
+    if [ ! -f /var/lib/kos27/config.ini ]; then
+        /usr/local/bin/kos27-shell
+        RC=$?
+        [ "${RC}" -eq 42 ] && break
+        [ -f /tmp/kos27_power_exit ] && break
+    fi
+
+    if [ "${X11_FAILS}" -lt 3 ]; then
+        rm -f /tmp/kos27_x11_started 2>/dev/null || true
+        /usr/local/bin/kos27-xorg-prep.sh 2>/dev/null || true
+        T0=$(date +%s 2>/dev/null || echo 0)
+        xinit /usr/local/bin/kos27-desktop-x11.sh -- :0 vt1 -nolisten tcp -keeptty >/var/log/kos27-xorg.log 2>&1
+        [ -f /tmp/kos27_power_exit ] && break
+        T1=$(date +%s 2>/dev/null || echo 0)
+        if [ ! -f /tmp/kos27_x11_started ] || [ "$((T1 - T0))" -lt 6 ]; then
+            X11_FAILS=$((X11_FAILS + 1))
+        else
+            X11_FAILS=0
+        fi
+    fi
+
+    if [ ! -f /tmp/kos27_x11_started ] || [ "${X11_FAILS}" -ge 3 ]; then
+        /usr/local/bin/kos27-shell
+        RC=$?
+        [ "${RC}" -eq 42 ] && break
+        [ -f /tmp/kos27_power_exit ] && break
+    fi
     sleep 0.4
 done

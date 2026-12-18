@@ -1,5 +1,5 @@
 #!/bin/sh
-# KOS27 v18.3 Automatic System Diagnostics & Auto-Fix Tool
+# KOS27 v18.6 Automatic System Diagnostics & Auto-Fix Tool
 # Usage:
 #   kos27-check.sh               - Pretty terminal report
 #   kos27-check.sh --pipe        - Machine-readable STATUS|CODE|TITLE|DETAIL lines (for GUI)
@@ -31,7 +31,7 @@ while [ $# -gt 0 ]; do
             fi
             ;;
         --help|-h)
-            echo "KOS27 System Check v18.3: kos27-check.sh [--pipe] [--fix] [--save [path]]"
+            echo "KOS27 System Check v18.6: kos27-check.sh [--pipe] [--fix] [--save [path]]"
             exit 0
             ;;
     esac
@@ -183,7 +183,8 @@ MEM_TOT_MB=$((MEM_TOT_KB / 1024))
 MEM_AV_MB=$((MEM_AV_KB / 1024))
 TMP_FS=$(awk '$2=="/tmp"{print $3; exit}' /proc/mounts 2>/dev/null || true)
 LOG_FS=$(awk '$2=="/var/log"{print $3; exit}' /proc/mounts 2>/dev/null || true)
-RAM_DET="${MEM_AV_MB} MB своб. из ${MEM_TOT_MB} MB (/tmp=${TMP_FS:-disk}, /var/log=${LOG_FS:-disk})"
+ZRAM_ST="нет"; grep -q zram0 /proc/swaps 2>/dev/null && ZRAM_ST="OK"
+RAM_DET="${MEM_AV_MB} MB своб. из ${MEM_TOT_MB} MB (zram=${ZRAM_ST}, /tmp=${TMP_FS:-disk})"
 if [ "${MEM_AV_MB}" -lt 150 ] 2>/dev/null; then
     emit "FAIL" "RAM" "Оперативная память" "Мало ОЗУ: ${RAM_DET}"
 elif [ "${MEM_AV_MB}" -lt 512 ] 2>/dev/null; then
@@ -246,7 +247,7 @@ for d in /sys/class/drm/card*-*; do
     st=$(cat "${d}/status" 2>/dev/null || true)
     if [ "${st}" = "connected" ]; then
         nm=$(basename "${d}")
-        nm="${nm#card?-}"
+        nm="${nm#card*-}"
         if [ -z "${CONNS}" ]; then CONNS="${nm}"; else CONNS="${CONNS}, ${nm}"; fi
     fi
 done
@@ -267,7 +268,6 @@ elif [ ! -f /tmp/kos27_audio_ready ]; then
     AUD_ST="WARN"
     AUD_MSG="Ожидается инициализация звука (kos27-audio-init.sh)"
 else
-    AUD_MSG="Карта=${AUD_CARD}, драйвер=${AUD_BACK}"
     if [ "${AUD_BACK}" = "pulse" ] && command -v pactl >/dev/null 2>&1; then
         DSINK=$(pactl get-default-sink 2>/dev/null || pactl info 2>/dev/null | awk -F': ' '/Default Sink:/{print $2; exit}')
         if [ "${DSINK}" = "auto_null" ]; then
@@ -275,10 +275,20 @@ else
             AUD_MSG="PulseAudio на пустом выходе auto_null! Нажмите Автоисправление"
         elif [ -n "${DSINK}" ]; then
             AUD_MSG="Карта=${AUD_CARD}, PulseAudio=${DSINK}"
+        else
+            if [ -r /etc/asound.conf ] && ! grep -q 'type pulse' /etc/asound.conf 2>/dev/null; then
+                AUD_MSG="Карта=${AUD_CARD}, ALSA dmix активен"
+            else
+                AUD_ST="WARN"
+                AUD_MSG="PulseAudio не отвечает (нажмите Автоисправление)"
+            fi
         fi
+    else
+        AUD_MSG="Карта=${AUD_CARD}, ALSA dmix OK"
     fi
     if [ "${AUD_ST}" = "OK" ] && command -v amixer >/dev/null 2>&1 && [ "${AUD_CARD}" != "?" ]; then
-        if amixer -c "${AUD_CARD}" get Master 2>/dev/null | grep -q '\[off\]'; then
+        MASTER_PB=$(amixer -c "${AUD_CARD}" get Master 2>/dev/null | grep -i 'Playback' | grep '\[')
+        if [ -n "${MASTER_PB}" ] && ! printf '%s\n' "${MASTER_PB}" | grep -q '\[on\]'; then
             AUD_ST="WARN"
             AUD_MSG="Канал Master выключен (Mute) на карте ${AUD_CARD}"
         fi
@@ -417,15 +427,15 @@ SCR_MISS=0
 for sf in kos27-shell kos27-init.sh kos27-audio-init.sh kos27-xorg-prep.sh kos27-display.sh \
           kos27-vpn.py kos27-browser.sh kos27-xsession.sh kos27-autoresize.sh kos27-disks.sh \
           kos27-install-disk.sh kos27-video.sh kos27-3dtest.sh kos27-wine.sh kos27-java.sh \
-          kos27-steam.sh kos27-gameboost.sh kos27-archive.sh kos27-img2rgb.py kos27-file2txt.py kos27-check.sh; do
+          kos27-steam.sh kos27-gameboost.sh kos27-archive.sh kos27-img2rgb.py kos27-file2txt.py kos27-check.sh kos27-desktop-x11.sh kos27-xapp.sh; do
     if [ -x "/usr/local/bin/${sf}" ]; then SCR_OK=$((SCR_OK + 1)); else SCR_MISS=$((SCR_MISS + 1)); fi
 done
 CVT_ST="нет"; command -v cvt >/dev/null 2>&1 && CVT_ST="OK"
 CHR_ST="нет"; command -v chromium >/dev/null 2>&1 && CHR_ST="OK"
 if [ "${SCR_MISS}" -eq 0 ] && [ "${CVT_ST}" = "OK" ] && [ "${CHR_ST}" = "OK" ]; then
-    emit "OK" "TOOLS" "Системные скрипты и утилиты" "Скрипты=${SCR_OK}/21, cvt=OK, chromium=OK"
+    emit "OK" "TOOLS" "Скрипты и утилиты ОС" "Скрипты=${SCR_OK}/23, cvt=OK, chromium=OK"
 else
-    emit "WARN" "TOOLS" "Системные скрипты и утилиты" "Скрипты=${SCR_OK}/21, cvt=${CVT_ST}, chromium=${CHR_ST}"
+    emit "WARN" "TOOLS" "Скрипты и утилиты ОС" "Скрипты=${SCR_OK}/23, cvt=${CVT_ST}, chromium=${CHR_ST}"
 fi
 
 # 16. Game Boost & Crash Logs
@@ -451,7 +461,7 @@ elif [ "${MODE}" = "save" ]; then
     mkdir -p "$(dirname "${SAVE_PATH}")" 2>/dev/null || true
     {
         echo "=============================================================="
-        echo "  KOS27 v18.3 - Отчёт автоматической проверки системы"
+        echo "  KOS27 v18.6 - Отчёт автоматической проверки системы"
         echo "  Дата: $(date '+%Y-%m-%d %H:%M:%S')"
         echo "  Итог: OK=${OK_CNT} | WARN=${WARN_CNT} | FAIL=${FAIL_CNT}"
         [ -n "${FIX_LOG}" ] && echo "  Автоисправления: ${FIX_LOG}"
