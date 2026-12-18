@@ -8,18 +8,18 @@ export XDG_RUNTIME_DIR=/tmp/runtime-kos27
 export PULSE_RUNTIME_PATH=/tmp/runtime-kos27/pulse
 export LIBVA_DRIVER_NAME=i965
 export MESA_GLTHREAD=true
-if [ "$(cat /tmp/kos27_audio_backend 2>/dev/null)" = "pulse" ]; then
-    export PULSE_SERVER=tcp:127.0.0.1
-else
-    unset PULSE_SERVER 2>/dev/null || true
-fi
+unset PULSE_SERVER 2>/dev/null || true
 
 KIND="${1:-}"
 ARG="${2:-}"
 
 SCR_W=1366; SCR_H=768
 if command -v xrandr >/dev/null 2>&1; then
-    RES=$(xrandr --current 2>/dev/null | awk '/\*/{print $1; exit}')
+    XR_OUT=$(xrandr --current 2>/dev/null || true)
+    RES=$(printf '%s
+' "${XR_OUT}" | awk '/current [0-9]+ x [0-9]+/{for(i=1;i<=NF;i++) if($i=="current"){gsub(/,/,"",$(i+3)); print $(i+1)"x"$(i+3); exit}}')
+    [ -n "${RES}" ] || RES=$(printf '%s
+' "${XR_OUT}" | awk '/\*/{print $1; exit}')
     if [ -n "${RES}" ]; then
         CW=$(echo "${RES}" | cut -dx -f1); CH=$(echo "${RES}" | cut -dx -f2)
         [ "${CW}" -ge 640 ] 2>/dev/null && SCR_W="${CW}"

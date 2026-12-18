@@ -1,5 +1,5 @@
 #!/bin/sh
-# KOS27 v18.6 X11 Desktop Session — Live KOS27 Desktop + Floating Windowed Chromium, 3D OpenGL, Steam, Wine, Java!
+# KOS27 v18.9 X11 Desktop Session — Live KOS27 Desktop + Floating Windowed Chromium, 3D OpenGL, Steam, Wine, Java!
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export HOME=/var/lib/kos27
 export LANG=ru_RU.UTF-8
@@ -7,11 +7,7 @@ export XDG_RUNTIME_DIR=/tmp/runtime-kos27
 export PULSE_RUNTIME_PATH=/tmp/runtime-kos27/pulse
 export LIBVA_DRIVER_NAME=i965
 export MESA_GLTHREAD=true
-if [ "$(cat /tmp/kos27_audio_backend 2>/dev/null)" = "pulse" ]; then
-    export PULSE_SERVER=tcp:127.0.0.1
-else
-    unset PULSE_SERVER 2>/dev/null || true
-fi
+unset PULSE_SERVER 2>/dev/null || true
 
 mkdir -p "${XDG_RUNTIME_DIR}" /var/lib/kos27/.config/openbox /var/lib/kos27/.themes/KOS27/openbox-3
 
@@ -108,11 +104,20 @@ done
 
 touch /tmp/kos27_x11_started 2>/dev/null || true
 
+SH_CRASH=0
 while true; do
+    T0=$(date +%s 2>/dev/null || echo 0)
     /usr/local/bin/kos27-shell --x11
     RC=$?
     if [ "${RC}" -eq 42 ] || [ -f /tmp/kos27_power_exit ]; then
         break
+    fi
+    T1=$(date +%s 2>/dev/null || echo 0)
+    if [ "$((T1 - T0))" -lt 4 ]; then
+        SH_CRASH=$((SH_CRASH + 1))
+        [ "${SH_CRASH}" -ge 3 ] && { rm -f /tmp/kos27_x11_started; break; }
+    else
+        SH_CRASH=0
     fi
     sleep 0.4
 done

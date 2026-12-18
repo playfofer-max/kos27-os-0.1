@@ -1,10 +1,10 @@
 #!/bin/sh
-# Silent KOS27 v18.6 Launcher — Boot Splash + Setup + Live X11 Windowed Desktop (with /dev/fb0 fallback)
+# Silent KOS27 v18.9 Launcher — RAM Audio Cache + AHCI HDD + Smooth Setup + Live X11 Desktop
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export HOME=/var/lib/kos27
 export XDG_RUNTIME_DIR=/tmp/runtime-kos27
 export PULSE_RUNTIME_PATH=/tmp/runtime-kos27/pulse
-mkdir -p "${XDG_RUNTIME_DIR}" /var/log
+mkdir -p "${XDG_RUNTIME_DIR}" /var/log /tmp/kos27_sounds
 chmod 700 "${XDG_RUNTIME_DIR}"
 rm -f /tmp/kos27_power_exit /tmp/kos27_x11_started 2>/dev/null || true
 
@@ -12,23 +12,24 @@ dmesg -n 1 2>/dev/null || true
 setterm -cursor off -blank 0 -powerdown 0 </dev/tty1 >/dev/tty1 2>/dev/null || true
 printf '\033[?25l\033[2J\033[H' >/dev/tty1 2>/dev/null || true
 
-# Initialize Audio (HP ProBook PCH vs HDMI fix), Webcam, VPN TUN, Wi-Fi and Bluetooth
+# Load storage drivers (SATA AHCI / NVMe / FUSE) immediately so internal HDD is always visible!
+for mod in ahci libahci sd_mod ata_piix ata_generic nvme fuse ntfs3 bfq uvcvideo tun; do
+    modprobe "${mod}" 2>/dev/null || true
+done
+/usr/local/bin/kos27-hdd-tune.sh >/var/log/kos27-hdd.log 2>&1 || true
+
+# Cache WAV & setup_music.m4a in RAM (/tmp tmpfs) BEFORE setup starts -> ZERO USB stutter!
+(
+  cp -f /usr/share/kos27/sounds/*.wav /tmp/kos27_sounds/ 2>/dev/null || true
+  cp -f /usr/share/kos27/sounds/setup_music.m4a /tmp/kos27_sounds/setup_music.m4a 2>/dev/null || true
+) &
+
+# Initialize Audio (HP ProBook PCH vs HDMI fix) + fast ZRAM (decoupled from bluetoothd!)
 (
   /usr/local/bin/kos27-audio-init.sh >/var/log/kos27-audio.log 2>&1 || true
-  modprobe uvcvideo 2>/dev/null || true
-  modprobe tun 2>/dev/null || true
   rfkill unblock wifi 2>/dev/null || true
   rfkill unblock bluetooth 2>/dev/null || true
-  bluetoothctl power on 2>/dev/null || true
 
-  # Intel Core i5-5200U (Broadwell-U 15W) idle efficiency + compressed ZRAM swap (0 USB/HDD wear!)
-  for g in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do
-      [ -w "${g}" ] && echo powersave > "${g}" 2>/dev/null || true
-  done
-  [ -w /sys/devices/system/cpu/intel_pstate/min_perf_pct ] && echo 18 > /sys/devices/system/cpu/intel_pstate/min_perf_pct 2>/dev/null || true
-  for h in /sys/class/scsi_host/host*/link_power_management_policy; do
-      [ -w "${h}" ] && echo med_power_with_dipm > "${h}" 2>/dev/null || true
-  done
   if [ ! -e /dev/zram0 ] || ! grep -q zram0 /proc/swaps 2>/dev/null; then
       modprobe zram num_devices=1 2>/dev/null || true
       if [ -w /sys/block/zram0/disksize ]; then
@@ -43,9 +44,19 @@ printf '\033[?25l\033[2J\033[H' >/dev/tty1 2>/dev/null || true
   fi
 ) &
 
-# Run disk auto-resize lazily after boot so USB flash never freezes the UI
+# Bluetooth power-on in separate background job so it never blocks audio or zram
+( sleep 3; bluetoothctl power on 2>/dev/null || true ) &
+
+# Defer USB auto-resize AND Broadwell powersave until AFTER first-time Setup finishes!
 (
-  sleep 12
+  while [ ! -f /var/lib/kos27/config.ini ]; do
+      sleep 5
+  done
+  sleep 8
+  for g in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do
+      [ -w "${g}" ] && echo powersave > "${g}" 2>/dev/null || true
+  done
+  [ -w /sys/devices/system/cpu/intel_pstate/min_perf_pct ] && echo 18 > /sys/devices/system/cpu/intel_pstate/min_perf_pct 2>/dev/null || true
   /usr/local/bin/kos27-autoresize.sh >/var/log/kos27-resize.log 2>&1 || true
 ) &
 
@@ -63,7 +74,6 @@ while [ ! -e /dev/fb0 ] && [ "$i" -lt 60 ]; do
     i=$((i + 1))
 done
 
-# If Intel GPU exists and not nomodeset, wait briefly for efifb/vesafb -> i915drmfb handoff
 if ! grep -qw nomodeset /proc/cmdline 2>/dev/null && [ -d /sys/module/i915 ]; then
     j=0
     while [ "$j" -lt 30 ]; do

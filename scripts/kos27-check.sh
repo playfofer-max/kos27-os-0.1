@@ -1,5 +1,5 @@
 #!/bin/sh
-# KOS27 v18.6 Automatic System Diagnostics & Auto-Fix Tool
+# KOS27 v18.9 Automatic System Diagnostics & Auto-Fix Tool
 # Usage:
 #   kos27-check.sh               - Pretty terminal report
 #   kos27-check.sh --pipe        - Machine-readable STATUS|CODE|TITLE|DETAIL lines (for GUI)
@@ -9,11 +9,8 @@ export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export HOME=/var/lib/kos27
 export XDG_RUNTIME_DIR=/tmp/runtime-kos27
 export PULSE_RUNTIME_PATH=/tmp/runtime-kos27/pulse
-if [ "$(cat /tmp/kos27_audio_backend 2>/dev/null)" = "pulse" ]; then
-    export PULSE_SERVER=tcp:127.0.0.1
-else
-    unset PULSE_SERVER 2>/dev/null || true
-fi
+# Root connects directly to local PulseAudio UNIX socket (avoids false TCP failures!)
+unset PULSE_SERVER 2>/dev/null || true
 
 MODE="pretty"
 SAVE_PATH="/var/lib/kos27/drive_c/Diag_Report.txt"
@@ -31,7 +28,7 @@ while [ $# -gt 0 ]; do
             fi
             ;;
         --help|-h)
-            echo "KOS27 System Check v18.6: kos27-check.sh [--pipe] [--fix] [--save [path]]"
+            echo "KOS27 System Check v18.9: kos27-check.sh [--pipe] [--fix] [--save [path]]"
             exit 0
             ;;
     esac
@@ -95,6 +92,12 @@ if [ "${DO_FIX}" -eq 1 ]; then
             systemctl restart NetworkManager >/dev/null 2>&1 || true
             add_fix "NetworkManager"
         fi
+    fi
+
+    # 6b. Re-apply Seagate/SATA HDD tuning (BFQ + APM 254 + ALPM max_performance)
+    if [ -x /usr/local/bin/kos27-hdd-tune.sh ] && [ "$(id -u)" -eq 0 ]; then
+        /usr/local/bin/kos27-hdd-tune.sh >/var/log/kos27-hdd.log 2>&1 || true
+        add_fix "hdd-tune"
     fi
 
     # 7. Free stale RAM cache / temp conversion files safely
@@ -184,7 +187,7 @@ MEM_AV_MB=$((MEM_AV_KB / 1024))
 TMP_FS=$(awk '$2=="/tmp"{print $3; exit}' /proc/mounts 2>/dev/null || true)
 LOG_FS=$(awk '$2=="/var/log"{print $3; exit}' /proc/mounts 2>/dev/null || true)
 ZRAM_ST="нет"; grep -q zram0 /proc/swaps 2>/dev/null && ZRAM_ST="OK"
-RAM_DET="${MEM_AV_MB} MB своб. из ${MEM_TOT_MB} MB (zram=${ZRAM_ST}, /tmp=${TMP_FS:-disk})"
+RAM_DET="${MEM_AV_MB} MB своб. из ${MEM_TOT_MB} MB (zram=${ZRAM_ST}, /tmp=${TMP_FS:-disk}, /var/log=${LOG_FS:-disk})"
 if [ "${MEM_AV_MB}" -lt 150 ] 2>/dev/null; then
     emit "FAIL" "RAM" "Оперативная память" "Мало ОЗУ: ${RAM_DET}"
 elif [ "${MEM_AV_MB}" -lt 512 ] 2>/dev/null; then
@@ -202,13 +205,71 @@ D_PCT=$(printf '%s' "${DF_LINE}" | awk '{print $4}')
 [ -n "${D_FREE}" ] || D_FREE=0
 RESZ="ожидает"
 [ -f /var/lib/kos27/.disk_resized_ok ] && RESZ="OK"
-DISK_DET="Свободно ${D_FREE} MB из ${D_TOT} MB (занято ${D_PCT:-?}, resize=${RESZ})"
+BLK_LIST=""
+for _bd in /sys/block/*; do
+    [ -d "${_bd}" ] || continue
+    _bn="${_bd##*/}"
+    case "${_bn}" in loop*|ram*|zram*|sr*) continue ;; esac
+    BLK_LIST="${BLK_LIST:+${BLK_LIST},}${_bn}"
+done
+DISK_DET="Свободно ${D_FREE}/${D_TOT} MB (${D_PCT:-?}, resize=${RESZ}, диски=${BLK_LIST:-нет})"
 if [ "${D_FREE}" -lt 500 ] 2>/dev/null; then
     emit "FAIL" "DISK" "Диск C: и разделы" "Мало места! ${DISK_DET}"
 elif [ "${D_FREE}" -lt 2000 ] 2>/dev/null; then
     emit "WARN" "DISK" "Диск C: и разделы" "${DISK_DET}"
 else
     emit "OK" "DISK" "Диск C: и разделы" "${DISK_DET}"
+fi
+
+# 3b. Internal SATA HDD Health & Tuning (SMART / Temp / Reallocated / BFQ / APM — Seagate ST500LT012 safe!)
+HDD_DEV=""
+HDD_NAME=""
+for bd in /sys/block/sd*; do
+    [ -d "${bd}" ] || continue
+    nm=$(basename "${bd}")
+    rot=$(cat "${bd}/queue/rotational" 2>/dev/null || echo 0)
+    rem=$(cat "${bd}/removable" 2>/dev/null || echo 1)
+    if [ "${rot}" = "1" ] && [ "${rem}" = "0" ] && [ -b "/dev/${nm}" ]; then
+        HDD_DEV="/dev/${nm}"
+        HDD_NAME="${nm}"
+        break
+    fi
+done
+if [ -n "${HDD_DEV}" ]; then
+    HDD_MOD=$(tr -d '\r\n|' < "/sys/block/${HDD_NAME}/device/model" 2>/dev/null | sed 's/  */ /g; s/^ //; s/ $//' || echo "SATA HDD")
+    HDD_SCH=$(sed -n 's/.*\[\([^]]*\)\].*/\1/p' "/sys/block/${HDD_NAME}/queue/scheduler" 2>/dev/null || true)
+    [ -n "${HDD_SCH}" ] || HDD_SCH=$(awk '{print $1}' "/sys/block/${HDD_NAME}/queue/scheduler" 2>/dev/null || echo "?")
+    HDD_ST="OK"
+    if command -v smartctl >/dev/null 2>&1; then
+        SM_H=$(smartctl -H "${HDD_DEV}" 2>/dev/null || true)
+        SM_A=$(smartctl -A "${HDD_DEV}" 2>/dev/null || true)
+        SM_OK="OK"
+        printf '%s' "${SM_H}" | grep -qi "FAILED" && SM_OK="FAIL"
+        # Check ONLY real defect indicators (ignore Seagate encoded Raw_Read_Error_Rate / Seek_Error_Rate!)
+        REALL=$(printf '%s\n' "${SM_A}" | awk '$1=="5"   || $2=="Reallocated_Sector_Ct"  {print $10+0; exit}')
+        PEND=$( printf '%s\n' "${SM_A}" | awk '$1=="197" || $2=="Current_Pending_Sector" {print $10+0; exit}')
+        UNCOR=$(printf '%s\n' "${SM_A}" | awk '$1=="198" || $2=="Offline_Uncorrectable"  {print $10+0; exit}')
+        HTEMP=$(printf '%s\n' "${SM_A}" | awk '$1=="194" || $2=="Temperature_Celsius"    {print $10+0; exit}')
+        [ -n "${REALL}" ] || REALL=0
+        [ -n "${PEND}" ]  || PEND=0
+        [ -n "${UNCOR}" ] || UNCOR=0
+        HDD_MSG="${HDD_MOD} (${HDD_DEV}, ${HDD_SCH}${HTEMP:+, ${HTEMP}C}, bad=${REALL}/${PEND}/${UNCOR})"
+        if [ "${SM_OK}" = "FAIL" ] || [ "${PEND}" -gt 0 ] || [ "${UNCOR}" -gt 0 ]; then
+            HDD_ST="FAIL"
+            HDD_MSG="Ошибки секторов SMART! ${HDD_MSG}"
+        elif [ -n "${HTEMP}" ] && [ "${HTEMP}" -ge 55 ] 2>/dev/null; then
+            HDD_ST="FAIL"
+            HDD_MSG="Перегрев HDD (${HTEMP}C >= 55C)! ${HDD_MSG}"
+        elif [ "${REALL}" -gt 0 ] || { [ -n "${HTEMP}" ] && [ "${HTEMP}" -ge 50 ] 2>/dev/null; }; then
+            HDD_ST="WARN"
+            HDD_MSG="Внимание SMART: ${HDD_MSG}"
+        fi
+    else
+        HDD_MSG="${HDD_MOD} (${HDD_DEV}, sched=${HDD_SCH})"
+    fi
+    emit "${HDD_ST}" "HDD" "HDD SMART и 4K (AF)" "${HDD_MSG}"
+else
+    emit "WARN" "HDD" "HDD SMART и 4K (AF)" "Внутренний SATA HDD не обнаружен (проверьте AHCI в BIOS)"
 fi
 
 # 4. 3D Graphics / Intel HD 5500
@@ -269,19 +330,17 @@ elif [ ! -f /tmp/kos27_audio_ready ]; then
     AUD_MSG="Ожидается инициализация звука (kos27-audio-init.sh)"
 else
     if [ "${AUD_BACK}" = "pulse" ] && command -v pactl >/dev/null 2>&1; then
-        DSINK=$(pactl get-default-sink 2>/dev/null || pactl info 2>/dev/null | awk -F': ' '/Default Sink:/{print $2; exit}')
+        DSINK=$(pactl get-default-sink 2>/dev/null || PULSE_SERVER=tcp:127.0.0.1 pactl get-default-sink 2>/dev/null || pactl info 2>/dev/null | awk -F': ' '/Default Sink:/{print $2; exit}' || true)
         if [ "${DSINK}" = "auto_null" ]; then
             AUD_ST="FAIL"
             AUD_MSG="PulseAudio на пустом выходе auto_null! Нажмите Автоисправление"
         elif [ -n "${DSINK}" ]; then
             AUD_MSG="Карта=${AUD_CARD}, PulseAudio=${DSINK}"
+        elif [ -e "/dev/snd/pcmC${AUD_CARD}D0p" ]; then
+            AUD_MSG="Карта=${AUD_CARD}, ALSA hardware OK (PA standby)"
         else
-            if [ -r /etc/asound.conf ] && ! grep -q 'type pulse' /etc/asound.conf 2>/dev/null; then
-                AUD_MSG="Карта=${AUD_CARD}, ALSA dmix активен"
-            else
-                AUD_ST="WARN"
-                AUD_MSG="PulseAudio не отвечает (нажмите Автоисправление)"
-            fi
+            AUD_ST="WARN"
+            AUD_MSG="PulseAudio не отвечает (нажмите Автоисправление)"
         fi
     else
         AUD_MSG="Карта=${AUD_CARD}, ALSA dmix OK"
@@ -427,15 +486,15 @@ SCR_MISS=0
 for sf in kos27-shell kos27-init.sh kos27-audio-init.sh kos27-xorg-prep.sh kos27-display.sh \
           kos27-vpn.py kos27-browser.sh kos27-xsession.sh kos27-autoresize.sh kos27-disks.sh \
           kos27-install-disk.sh kos27-video.sh kos27-3dtest.sh kos27-wine.sh kos27-java.sh \
-          kos27-steam.sh kos27-gameboost.sh kos27-archive.sh kos27-img2rgb.py kos27-file2txt.py kos27-check.sh kos27-desktop-x11.sh kos27-xapp.sh; do
+          kos27-steam.sh kos27-gameboost.sh kos27-archive.sh kos27-img2rgb.py kos27-file2txt.py kos27-check.sh kos27-desktop-x11.sh kos27-xapp.sh kos27-av.py kos27-hdd-tune.sh; do
     if [ -x "/usr/local/bin/${sf}" ]; then SCR_OK=$((SCR_OK + 1)); else SCR_MISS=$((SCR_MISS + 1)); fi
 done
 CVT_ST="нет"; command -v cvt >/dev/null 2>&1 && CVT_ST="OK"
 CHR_ST="нет"; command -v chromium >/dev/null 2>&1 && CHR_ST="OK"
 if [ "${SCR_MISS}" -eq 0 ] && [ "${CVT_ST}" = "OK" ] && [ "${CHR_ST}" = "OK" ]; then
-    emit "OK" "TOOLS" "Скрипты и утилиты ОС" "Скрипты=${SCR_OK}/23, cvt=OK, chromium=OK"
+    emit "OK" "TOOLS" "Скрипты и утилиты ОС" "Скрипты=${SCR_OK}/25, cvt=OK, chromium=OK"
 else
-    emit "WARN" "TOOLS" "Скрипты и утилиты ОС" "Скрипты=${SCR_OK}/23, cvt=${CVT_ST}, chromium=${CHR_ST}"
+    emit "WARN" "TOOLS" "Скрипты и утилиты ОС" "Скрипты=${SCR_OK}/25, cvt=${CVT_ST}, chromium=${CHR_ST}"
 fi
 
 # 16. Game Boost & Crash Logs
@@ -461,7 +520,7 @@ elif [ "${MODE}" = "save" ]; then
     mkdir -p "$(dirname "${SAVE_PATH}")" 2>/dev/null || true
     {
         echo "=============================================================="
-        echo "  KOS27 v18.6 - Отчёт автоматической проверки системы"
+        echo "  KOS27 v18.9 - Отчёт автоматической проверки системы"
         echo "  Дата: $(date '+%Y-%m-%d %H:%M:%S')"
         echo "  Итог: OK=${OK_CNT} | WARN=${WARN_CNT} | FAIL=${FAIL_CNT}"
         [ -n "${FIX_LOG}" ] && echo "  Автоисправления: ${FIX_LOG}"

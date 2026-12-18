@@ -5,7 +5,7 @@ FILE="${1:-}"
 export HOME=/var/lib/kos27
 export XDG_RUNTIME_DIR=/tmp/runtime-kos27
 export PULSE_RUNTIME_PATH=/tmp/runtime-kos27/pulse
-if [ "$(cat /tmp/kos27_audio_backend 2>/dev/null)" = "pulse" ]; then export PULSE_SERVER=tcp:127.0.0.1; else unset PULSE_SERVER; fi
+unset PULSE_SERVER 2>/dev/null || true
 export WINEPREFIX=/var/lib/kos27/wine_c
 export WINEDEBUG=-all
 export LANG=ru_RU.UTF-8
@@ -17,7 +17,7 @@ cat > /tmp/kos27_wine_session.sh << 'EOF'
 TARGET="$1"
 export WINEPREFIX=/var/lib/kos27/wine_c
 export WINEDEBUG=-all
-if [ "$(cat /tmp/kos27_audio_backend 2>/dev/null)" = "pulse" ]; then export PULSE_SERVER=tcp:127.0.0.1; else unset PULSE_SERVER; fi
+unset PULSE_SERVER 2>/dev/null || true
 setxkbmap -layout us,ru -option grp:alt_shift_toggle 2>/dev/null || true
 xsetroot -solid "#102438" 2>/dev/null || true
 /usr/local/bin/kos27-display.sh apply-xrandr >/dev/null 2>&1 || true

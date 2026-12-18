@@ -109,6 +109,7 @@ static ExtDrive g_ext_drives[EXT_MAX_DRIVES];
 static int      g_ext_cnt = 0;
 static int      g_ext_scanning = 0;
 
+static void av_on_drives_updated(const ExtDrive* drives, int cnt);
 static void* ext_drives_scan_thread(void* arg) {
     (void)arg;
     ExtDrive tmp[EXT_MAX_DRIVES];
@@ -138,6 +139,7 @@ static void* ext_drives_scan_thread(void* arg) {
     g_ext_scanning = 0;
     kos_request_redraw();
     pthread_mutex_unlock(&g_ext_mtx);
+    av_on_drives_updated(tmp, cnt);
     return NULL;
 }
 
@@ -166,7 +168,7 @@ static void* ext_eject_thread(void* varg) {
     EjectArgs* a = (EjectArgs*)varg;
     pid_t pid = fork();
     if (pid == 0) {
-        int dn = open("/dev/null", O_RDWR); if (dn >= 0) { dup2(dn,0); dup2(dn,1); dup2(dn,2); close(dn); }
+        int dn = open("/dev/null", O_RDWR | O_CLOEXEC); if (dn >= 0) { dup2(dn,0); dup2(dn,1); dup2(dn,2); close(dn); }
         execl("/usr/local/bin/kos27-disks.sh", "kos27-disks.sh", "eject", a->mount, (char*)NULL);
         _exit(127);
     } else if (pid > 0) {
@@ -218,33 +220,122 @@ static void trash_refresh(void) {
     if (g_trash_sel >= g_trash_cnt) g_trash_sel = 0;
 }
 
-static int trash_move_file(const char* src_path, const char* base_name) {
-    mkdir(KOS_TRASH_DIR, 0755);
-    char dst[256]; snprintf(dst, sizeof(dst), "%s/%.126s", KOS_TRASH_DIR, base_name);
-    if (rename(src_path, dst) == 0) { trash_refresh(); return 1; }
-    /* Cross-filesystem fallback (e.g. from D: USB stick -> copy & unlink) */
-    FILE* fi = fopen(src_path, "rb"); if (!fi) return 0;
-    FILE* fo = fopen(dst, "wb"); if (!fo) { fclose(fi); return 0; }
-    char buf[8192]; size_t n; int ok = 1;
-    while ((n = fread(buf, 1, sizeof(buf), fi)) > 0) {
+/* Shared safe exclusive file copy (64 KiB buffer, O_EXCL prevents clobber, ALWAYS closes both FILE* + fsync!)
+ * Returns: 1 = OK, -1 = destination already exists (EEXIST, untouched), 0 = I/O error (partial copy removed). */
+static int kos27_copy_file_excl(const char* src_path, const char* dst_path) {
+    int ifd = open(src_path, O_RDONLY | O_CLOEXEC);
+    if (ifd < 0) return 0;
+    FILE* fi = fdopen(ifd, "rb");
+    if (!fi) { close(ifd); return 0; }
+
+    int ofd = open(dst_path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
+    if (ofd < 0) {
+        int err = errno;
+        fclose(fi);
+        return (err == EEXIST) ? -1 : 0;
+    }
+    FILE* fo = fdopen(ofd, "wb");
+    if (!fo) {
+        close(ofd);
+        unlink(dst_path);
+        fclose(fi);
+        return 0;
+    }
+
+    char* buf = (char*)malloc(65536);
+    int ok = (buf != NULL);
+    size_t n;
+    while (ok && (n = fread(buf, 1, 65536, fi)) > 0) {
         if (fwrite(buf, 1, n, fo) != n) { ok = 0; break; }
     }
+    free(buf);
     if (ferror(fi)) ok = 0;
-    fclose(fi);
-    if (fflush(fo) != 0 || fclose(fo) != 0) ok = 0;
-    if (!ok) { unlink(dst); return 0; }
-    unlink(src_path); trash_refresh(); return 1;
+
+    int fl_rc = fflush(fo);
+    int sy_rc = (fl_rc == 0) ? fsync(fileno(fo)) : -1;
+    int cl_o  = fclose(fo);
+    int cl_i  = fclose(fi);
+    if (fl_rc != 0 || sy_rc != 0 || cl_o != 0 || cl_i != 0) ok = 0;
+
+    if (!ok) {
+        unlink(dst_path);
+        return 0;
+    }
+    return 1;
+}
+
+static int trash_move_file(const char* src_path, const char* base_name) {
+    mkdir(KOS_TRASH_DIR, 0755);
+    char dst[320];
+    int renamed = 0;
+    int need_xdev = 0;
+
+    /* Try atomic RENAME_NOREPLACE with unique suffix so existing trash files are NEVER overwritten! */
+    for (int attempt = 0; attempt < 100; attempt++) {
+        if (attempt == 0) snprintf(dst, sizeof(dst), "%s/%.126s", KOS_TRASH_DIR, base_name);
+        else              snprintf(dst, sizeof(dst), "%s/%d_%.118s", KOS_TRASH_DIR, attempt, base_name);
+        if (renameat2(AT_FDCWD, src_path, AT_FDCWD, dst, RENAME_NOREPLACE) == 0) {
+            renamed = 1;
+            break;
+        }
+        if (errno == EEXIST) continue;
+        if (errno == EXDEV) { need_xdev = 1; break; }
+        return 0;
+    }
+    if (renamed) { trash_refresh(); return 1; }
+    if (!need_xdev) return 0;
+
+    /* Cross-filesystem move (ONLY on EXDEV, e.g. from D: USB stick -> exclusive copy + fsync + checked unlink!) */
+    int copied = 0;
+    for (int attempt = 0; attempt < 100; attempt++) {
+        if (attempt == 0) snprintf(dst, sizeof(dst), "%s/%.126s", KOS_TRASH_DIR, base_name);
+        else              snprintf(dst, sizeof(dst), "%s/%d_%.118s", KOS_TRASH_DIR, attempt, base_name);
+        int rc = kos27_copy_file_excl(src_path, dst);
+        if (rc == 1) { copied = 1; break; }
+        if (rc == -1) continue; /* EEXIST -> try next unique name */
+        return 0;
+    }
+    if (!copied) return 0;
+    if (unlink(src_path) != 0) {
+        /* Could not delete original -> remove duplicate copy in trash and report failure! */
+        unlink(dst);
+        return 0;
+    }
+    trash_refresh();
+    return 1;
 }
 
 static void trash_restore_sel(void) {
     if (g_trash_cnt <= 0 || g_trash_sel >= g_trash_cnt) return;
-    char src[256], dst[256];
+    char src[320], dst[320];
     snprintf(src, sizeof(src), "%s/%s", KOS_TRASH_DIR, g_trash_items[g_trash_sel]);
-    snprintf(dst, sizeof(dst), "%s/%s", KOS_DRIVE_C, g_trash_items[g_trash_sel]);
-    if (access(dst, F_OK) == 0) snprintf(dst, sizeof(dst), "%s/Restored_%.110s", KOS_DRIVE_C, g_trash_items[g_trash_sel]);
-    if (rename(src, dst) == 0) {
-        snprintf(g_trash_status, sizeof(g_trash_status), "\302\356\361\361\362\340\355\356\342\353\345\355\356 \342 C:\\%.40s", g_trash_items[g_trash_sel]);
+    int ok = 0;
+    for (int attempt = 0; attempt < 100; attempt++) {
+        if (attempt == 0) snprintf(dst, sizeof(dst), "%s/%.126s", KOS_DRIVE_C, g_trash_items[g_trash_sel]);
+        else              snprintf(dst, sizeof(dst), "%s/Restored_%d_%.106s", KOS_DRIVE_C, attempt, g_trash_items[g_trash_sel]);
+        if (renameat2(AT_FDCWD, src, AT_FDCWD, dst, RENAME_NOREPLACE) == 0) {
+            ok = 1;
+            break;
+        }
+        if (errno == EEXIST) continue;
+        if (errno == EXDEV) {
+            int cr = kos27_copy_file_excl(src, dst);
+            if (cr == -1) continue;
+            if (cr == 1) {
+                if (unlink(src) == 0) ok = 1;
+                else unlink(dst);
+            }
+            break;
+        }
+        break;
+    }
+    if (ok) {
+        const char* rbase = strrchr(dst, '/'); rbase = rbase ? (rbase + 1) : dst;
+        snprintf(g_trash_status, sizeof(g_trash_status), "\302\356\361\361\362\340\355\356\342\353\345\355\356 \342 C:\\%.40s", rbase);
         trash_refresh(); play_sound_async("ding");
+    } else {
+        strcpy(g_trash_status, "\316\370\350\341\352\340 \342\356\361\361\362\340\355\356\342\353\345\355\350\377 \364\340\351\353\340 (\350\354\377 \347\340\355\377\362\356 \350\353\350 \355\345\362 \357\360\340\342).");
+        play_sound_async("error");
     }
 }
 
@@ -350,28 +441,27 @@ static void media_spawn_audio_player(const char* full_path) {
     size_t l = strlen(full_path);
     int is_wav = (l > 4 && strcasecmp(full_path + l - 4, ".wav") == 0);
 
-    char backend[16] = "pulse", card[8] = "0";
+    char backend[16] = "pulse", card[16] = "0";
     read_sysfs_str("/tmp/kos27_audio_backend", backend, sizeof(backend));
     audio_get_card(card, sizeof(card));
     int use_alsa = (strcmp(backend, "alsa") == 0);
-    char alsa_dev[40];
+    char alsa_dev[64];
     snprintf(alsa_dev, sizeof(alsa_dev), "--audio-device=alsa/plughw:%s,0", card);
 
     pid_t pid = fork();
     if (pid == 0) {
-        int dn = open("/dev/null", O_RDWR);
-        int lf = open("/var/log/kos27-media.log", O_WRONLY | O_CREAT | O_APPEND, 0644);
+        int dn = open("/dev/null", O_RDWR | O_CLOEXEC);
+        int lf = open("/var/log/kos27-media.log", O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
         if (dn >= 0) { dup2(dn, 0); dup2(dn, 1); close(dn); }
         if (lf >= 0) { dup2(lf, 2); close(lf); }
         if (use_alsa) {
-            unsetenv("PULSE_SERVER");
-            if (is_wav) execlp("aplay", "aplay", "-q", full_path, (char*)NULL);
-            execlp("mpv", "mpv", "--no-video", "--no-terminal",
-                   "--ao=alsa", alsa_dev, "--volume=95", full_path, (char*)NULL);
+            if (is_wav) execlp("env", "env", "-u", "PULSE_SERVER", "aplay", "-q", full_path, (char*)NULL);
+            execlp("env", "env", "-u", "PULSE_SERVER", "mpv", "--no-video", "--no-terminal",
+                   "--cache=yes", "--audio-buffer=0.5", "--ao=alsa", alsa_dev, "--volume=95", full_path, (char*)NULL);
         } else {
             if (is_wav) execlp("aplay", "aplay", "-q", full_path, (char*)NULL);
             execlp("mpv", "mpv", "--no-video", "--no-terminal",
-                   "--ao=pulse,alsa", "--volume=95", full_path, (char*)NULL);
+                   "--cache=yes", "--audio-buffer=0.5", "--ao=pulse,alsa", "--volume=95", full_path, (char*)NULL);
         }
         execlp("aplay", "aplay", "-q", full_path, (char*)NULL);
         _exit(127);
@@ -465,7 +555,7 @@ static void* inst_run_thread(void* varg) {
     int ok = 0; char out[160] = "OK";
     if (!g_headless) {
         int pfd[2];
-        if (pipe(pfd) == 0) {
+        if (pipe2(pfd, O_CLOEXEC) == 0) {
             pid_t pid = fork();
             if (pid == 0) {
                 close(pfd[0]); dup2(pfd[1], 1); dup2(pfd[1], 2); close(pfd[1]);

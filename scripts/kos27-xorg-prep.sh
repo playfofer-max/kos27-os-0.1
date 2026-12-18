@@ -10,7 +10,6 @@ Section "Device"
     Driver "modesetting"
     Option "AccelMethod" "glamor"
     Option "DRI" "3"
-    Option "TearFree" "true"
 EndSection
 EOF
 else

@@ -3,7 +3,7 @@ URL="${1:-https://www.youtube.com}"
 export LANG=ru_RU.UTF-8
 export XDG_RUNTIME_DIR=/tmp/runtime-kos27
 export PULSE_RUNTIME_PATH=/tmp/runtime-kos27/pulse
-if [ "$(cat /tmp/kos27_audio_backend 2>/dev/null)" = "pulse" ]; then export PULSE_SERVER=tcp:127.0.0.1; else unset PULSE_SERVER; fi
+unset PULSE_SERVER 2>/dev/null || true
 export LIBVA_DRIVER_NAME=i965
 
 /usr/local/bin/kos27-display.sh apply-xrandr >/dev/null 2>&1 || true

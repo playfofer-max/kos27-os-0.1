@@ -52,7 +52,7 @@ static void* vpn_connect_thread(void* varg) {
     }
     vpn_save_link_to_c(link);
     int pfd[2]; char out[256] = {0};
-    if (pipe(pfd) == 0) {
+    if (pipe2(pfd, O_CLOEXEC) == 0) {
         pid_t pid = fork();
         if (pid == 0) {
             close(pfd[0]); dup2(pfd[1], 1); dup2(pfd[1], 2); close(pfd[1]);

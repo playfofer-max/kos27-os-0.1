@@ -1,5 +1,5 @@
 #!/bin/sh
-# KOS27 v18.6 KOSRAR — Universal Archive Manager Engine (WinRAR Analog: ZIP/RAR/RAR5/7Z/TAR/ISO/CAB/DEB/APK)
+# KOS27 v18.9 KOSRAR — Universal Archive Manager Engine (WinRAR Analog: ZIP/RAR/RAR5/7Z/TAR/ISO/CAB/DEB/APK)
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export LANG=C.UTF-8
 

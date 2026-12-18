@@ -3,9 +3,10 @@ set -euo pipefail
 
 IMG_NAME="kos27-v16-probook-ru.img"
 IMG_SIZE_MB=6000
-MNT="/mnt/kos27_build"
-APT_CACHE="/tmp/kos27_apt_cache"
 SING_VER="1.10.7"
+MNT=$(mktemp -d /mnt/kos27_build_XXXXXX)
+APT_CACHE=$(mktemp -d /tmp/kos27_apt_XXXXXX)
+SING_TMP=$(mktemp -d /tmp/kos27_sing_XXXXXX)
 
 if [ "$(id -u)" -ne 0 ]; then
     echo "Запустите через sudo: sudo bash build_kos27_img.sh"
@@ -17,7 +18,7 @@ export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 apt-get install -y -qq debootstrap parted dosfstools e2fsprogs grub2-common grub-pc-bin grub-efi-amd64-bin curl tar
 
-echo "=== [2/7] Создание образа KOS27 v18.6 (${IMG_SIZE_MB} МБ, авто-расширение до 500 ГБ / 2 ТБ!) ==="
+echo "=== [2/7] Создание образа KOS27 v18.9 (${IMG_SIZE_MB} МБ, авто-расширение до 500 ГБ / 2 ТБ!) ==="
 rm -f "${IMG_NAME}"
 truncate -s "${IMG_SIZE_MB}M" "${IMG_NAME}"
 parted -s "${IMG_NAME}" mklabel msdos
@@ -30,7 +31,7 @@ cleanup() {
     set +e
     umount -lf "${MNT}/var/cache/apt/archives" "${MNT}/dev/pts" "${MNT}/dev" "${MNT}/proc" "${MNT}/sys" "${MNT}/boot/efi" "${MNT}" 2>/dev/null || true
     losetup -d "${LOOP}" 2>/dev/null || true
-    rm -rf "${APT_CACHE}" 2>/dev/null || true
+    rm -rf "${APT_CACHE}" "${SING_TMP}" "${MNT}" 2>/dev/null || true
 }
 trap cleanup EXIT
 
@@ -50,6 +51,7 @@ debootstrap --arch=amd64 --variant=minbase \
 cat > "${MNT}/etc/apt/sources.list" << 'EOF'
 deb http://deb.debian.org/debian bookworm main contrib non-free non-free-firmware
 deb http://deb.debian.org/debian bookworm-updates main contrib non-free non-free-firmware
+deb http://security.debian.org/debian-security bookworm-security main contrib non-free non-free-firmware
 EOF
 
 mkdir -p "${MNT}/var/cache/apt/archives"
@@ -67,7 +69,7 @@ apt-get update -qq
 # Core OS, hardware firmware, 3D Mesa OpenGL 4.6 + Vulkan + VA-API (64-bit & 32-bit), Audio 64+32
 apt-get install -y -qq --no-install-recommends \
     linux-image-amd64 systemd-sysv dbus udev \
-    cloud-guest-utils parted dosfstools e2fsprogs ntfs-3g exfatprogs rsync \
+    cloud-guest-utils parted dosfstools e2fsprogs ntfs-3g exfatprogs rsync hdparm smartmontools \
     grub2-common grub-pc-bin grub-efi-amd64-bin \
     network-manager wpasupplicant rfkill pciutils iproute2 \
     bluez pulseaudio pulseaudio-module-bluetooth pulseaudio-utils alsa-utils \
@@ -93,7 +95,7 @@ apt-get install -y -qq --no-install-recommends steam-installer || true
 apt-get install -y -qq --no-install-recommends intel-microcode thermald || true
 
 # Generate Russian UTF-8 locale so Chromium, Wine, Java, Steam & mpv handle Cyrillic cleanly!
-sed -i '/ru_RU.UTF-8/s/^# //g' /etc/locale.gen && locale-gen ru_RU.UTF-8 >/dev/null 2>&1 || true
+sed -i 's/^# *ru_RU.UTF-8/ru_RU.UTF-8/' /etc/locale.gen && locale-gen >/dev/null 2>&1 || true
 
 # Create dedicated non-root gaming user for Steam with direct 3D GPU & Audio group access
 if ! id -u kosuser >/dev/null 2>&1; then
@@ -112,19 +114,27 @@ ehci_pci
 xhci_pci
 usb_storage
 uas
+ahci
+libahci
+sd_mod
+ata_piix
+ata_generic
+nvme
+fuse
+bfq
 MODS_EOF
 update-initramfs -u -k all
 rm -rf /var/lib/apt/lists/*
 CHROOT_EOF
 
 echo "=== [4/7] Установка VPN-ядра sing-box v${SING_VER} ==="
-curl -fsSL "https://github.com/SagerNet/sing-box/releases/download/v${SING_VER}/sing-box-${SING_VER}-linux-amd64.tar.gz" -o /tmp/sing-box.tar.gz
-tar -xzf /tmp/sing-box.tar.gz -C /tmp
-cp "/tmp/sing-box-${SING_VER}-linux-amd64/sing-box" "${MNT}/usr/local/bin/sing-box"
+curl -fsSL "https://github.com/SagerNet/sing-box/releases/download/v${SING_VER}/sing-box-${SING_VER}-linux-amd64.tar.gz" -o "${SING_TMP}/sing-box.tar.gz"
+tar -xzf "${SING_TMP}/sing-box.tar.gz" -C "${SING_TMP}"
+cp "${SING_TMP}/sing-box-${SING_VER}-linux-amd64/sing-box" "${MNT}/usr/local/bin/sing-box"
 chmod +x "${MNT}/usr/local/bin/sing-box"
-rm -rf /tmp/sing-box.tar.gz "/tmp/sing-box-${SING_VER}-linux-amd64"
+rm -rf "${SING_TMP}"
 
-echo "=== [5/7] Сборка оболочки KOS27 v18.6 (3D Intel HD 5500 + Steam + Wine + Java/TLauncher) ==="
+echo "=== [5/7] Сборка оболочки KOS27 v18.9 (3D Intel HD 5500 + Steam + Wine + Java/TLauncher) ==="
 mkdir -p "${MNT}/usr/share/kos27/sounds" "${MNT}/var/lib/kos27/drive_c/Zagruzki" "${MNT}/tmp/kos_src"
 ln -sfn /var/lib/kos27/drive_c/Zagruzki "${MNT}/home/kosuser/Downloads"
 cp src/*.c src/*.h "${MNT}/tmp/kos_src/"
@@ -151,6 +161,8 @@ cp scripts/kos27-file2txt.py     "${MNT}/usr/local/bin/kos27-file2txt.py"
 cp scripts/kos27-check.sh        "${MNT}/usr/local/bin/kos27-check.sh"
 cp scripts/kos27-desktop-x11.sh  "${MNT}/usr/local/bin/kos27-desktop-x11.sh"
 cp scripts/kos27-xapp.sh         "${MNT}/usr/local/bin/kos27-xapp.sh"
+cp scripts/kos27-av.py           "${MNT}/usr/local/bin/kos27-av.py"
+cp scripts/kos27-hdd-tune.sh     "${MNT}/usr/local/bin/kos27-hdd-tune.sh"
 chmod +x "${MNT}/usr/local/bin/"kos27-*
 
 chroot "${MNT}" /bin/bash -e << 'CHROOT_EOF'
@@ -164,7 +176,7 @@ echo "=== [6/7] Тихий автозапуск KOS27 (0 следов Linux + RA
 ROOT_UUID=$(blkid -s UUID -o value "${LOOP}p2")
 EFI_UUID=$(blkid -s UUID -o value "${LOOP}p1")
 cat > "${MNT}/etc/fstab" << EOF
-UUID=${ROOT_UUID} / ext4 noatime,nodiratime,commit=60,errors=remount-ro 0 1
+UUID=${ROOT_UUID} / ext4 noatime,nodiratime,commit=30,data=ordered,errors=remount-ro 0 1
 UUID=${EFI_UUID} /boot/efi vfat noatime,umask=0077 0 2
 tmpfs /tmp tmpfs defaults,nosuid,nodev,size=512M 0 0
 tmpfs /var/log tmpfs defaults,nosuid,nodev,noexec,size=64M 0 0
@@ -192,10 +204,25 @@ cat > "${MNT}/etc/sysctl.d/99-kos27.conf" << 'EOF'
 kernel.nmi_watchdog=0
 vm.laptop_mode=5
 vm.swappiness=10
-vm.dirty_writeback_centisecs=6000
-vm.dirty_background_ratio=10
-vm.dirty_ratio=30
+vm.vfs_cache_pressure=50
+vm.dirty_writeback_centisecs=1500
+vm.dirty_background_ratio=5
+vm.dirty_ratio=20
 EOF
+
+# Automatic Seagate ST500LT012 (AF 4K, 5400 RPM) udev & S3 sleep/resume rules (re-applies APM=254 + BFQ on wake!)
+mkdir -p "${MNT}/etc/udev/rules.d" "${MNT}/lib/systemd/system-sleep"
+cat > "${MNT}/etc/udev/rules.d/69-kos27-hdd.rules" << 'EOF'
+ACTION=="add|change", KERNEL=="sd[a-z]", ATTR{queue/rotational}=="1", ATTR{removable}=="0", ATTR{queue/scheduler}="bfq", ATTR{queue/read_ahead_kb}="1024", ATTR{queue/nr_requests}="64", RUN+="/usr/local/bin/kos27-hdd-tune.sh"
+EOF
+cat > "${MNT}/lib/systemd/system-sleep/kos27-hdd-resume" << 'EOF'
+#!/bin/sh
+if [ "$1" = "post" ]; then
+    /usr/local/bin/kos27-hdd-tune.sh >/var/log/kos27-hdd.log 2>&1 || true
+fi
+exit 0
+EOF
+chmod +x "${MNT}/lib/systemd/system-sleep/kos27-hdd-resume"
 
 for svc in apt-daily.timer apt-daily-upgrade.timer e2scrub_all.timer e2scrub_reap.service dpkg-db-backup.timer man-db.timer systemd-networkd-wait-online.service; do
     ln -sf /dev/null "${MNT}/etc/systemd/system/${svc}"
@@ -228,8 +255,8 @@ EOF
 ln -sf /etc/systemd/system/kos27.service "${MNT}/etc/systemd/system/multi-user.target.wants/kos27.service"
 
 echo "=== [7/7] Установка загрузчика GRUB (Legacy BIOS + UEFI + Intel 3D / Safe Graphics) ==="
-VMLINUZ=$(basename "$(ls "${MNT}"/boot/vmlinuz-* | head -n 1)")
-INITRD=$(basename "$(ls "${MNT}"/boot/initrd.img-* | head -n 1)")
+VMLINUZ=$(basename "$(ls "${MNT}"/boot/vmlinuz-* | sort -V | tail -n 1)")
+INITRD=$(basename "$(ls "${MNT}"/boot/initrd.img-* | sort -V | tail -n 1)")
 
 mkdir -p "${MNT}/boot/grub"
 cat > "${MNT}/boot/grub/grub.cfg" << EOF
@@ -240,7 +267,7 @@ insmod ext2
 insmod fat
 insmod search_fs_uuid
 
-menuentry "KOS27 v18.6 (HP ProBook - Intel HD 5500 3D Graphics)" {
+menuentry "KOS27 v18.9 (HP ProBook - Intel HD 5500 3D Graphics)" {
     search --no-floppy --fs-uuid --set=root ${ROOT_UUID}
     if [ "\$grub_platform" = "efi" ]; then
         insmod efi_gop
@@ -249,11 +276,11 @@ menuentry "KOS27 v18.6 (HP ProBook - Intel HD 5500 3D Graphics)" {
     else
         set gfxpayload=text
     fi
-    linux /boot/${VMLINUZ} root=UUID=${ROOT_UUID} ro rootwait quiet loglevel=0 rd.udev.log_level=0 udev.log_priority=0 logo.nologo vt.global_cursor_default=0 consoleblank=0 systemd.show_status=false i915.modeset=1 i915.fastboot=1 i915.enable_psr=0 i915.enable_fbc=0 intel_pstate=active
+    linux /boot/${VMLINUZ} root=UUID=${ROOT_UUID} ro rootwait quiet loglevel=0 rd.udev.log_level=0 udev.log_priority=0 logo.nologo vt.global_cursor_default=0 consoleblank=0 systemd.show_status=false i915.modeset=1 i915.fastboot=1 i915.enable_psr=0 i915.enable_fbc=0 intel_pstate=active ahci.mobile_lpm_policy=1
     initrd /boot/${INITRD}
 }
 
-menuentry "KOS27 v18.6 (External HDMI / VGA High-Res - Full HD / 2K / 4K)" {
+menuentry "KOS27 v18.9 (External HDMI / VGA High-Res - Full HD / 2K / 4K)" {
     search --no-floppy --fs-uuid --set=root ${ROOT_UUID}
     if [ "\$grub_platform" = "efi" ]; then
         insmod efi_gop
@@ -262,15 +289,15 @@ menuentry "KOS27 v18.6 (External HDMI / VGA High-Res - Full HD / 2K / 4K)" {
     else
         set gfxpayload=text
     fi
-    linux /boot/${VMLINUZ} root=UUID=${ROOT_UUID} ro rootwait quiet loglevel=0 rd.udev.log_level=0 udev.log_priority=0 logo.nologo vt.global_cursor_default=0 consoleblank=0 systemd.show_status=false video=eDP-1:d i915.modeset=1 i915.fastboot=1 i915.enable_psr=0 i915.enable_fbc=0 intel_pstate=active
+    linux /boot/${VMLINUZ} root=UUID=${ROOT_UUID} ro rootwait quiet loglevel=0 rd.udev.log_level=0 udev.log_priority=0 logo.nologo vt.global_cursor_default=0 consoleblank=0 systemd.show_status=false video=eDP-1:d i915.modeset=1 i915.fastboot=1 i915.enable_psr=0 i915.enable_fbc=0 intel_pstate=active ahci.mobile_lpm_policy=1
     initrd /boot/${INITRD}
 }
 
-menuentry "KOS27 v18.6 (Safe Graphics / VESA-UEFI 2D)" {
+menuentry "KOS27 v18.9 (Safe Graphics / VESA-UEFI 2D)" {
     search --no-floppy --fs-uuid --set=root ${ROOT_UUID}
     insmod all_video
     set gfxpayload=1024x768x32,1024x768,auto
-    linux /boot/${VMLINUZ} root=UUID=${ROOT_UUID} ro rootwait nomodeset quiet loglevel=0 logo.nologo vt.global_cursor_default=0 consoleblank=0 systemd.show_status=false
+    linux /boot/${VMLINUZ} root=UUID=${ROOT_UUID} ro rootwait nomodeset ahci.mobile_lpm_policy=1 libata.force=noncq quiet loglevel=0 logo.nologo vt.global_cursor_default=0 consoleblank=0 systemd.show_status=false
     initrd /boot/${INITRD}
 }
 EOF
@@ -294,4 +321,4 @@ rm -rf "${APT_CACHE}" 2>/dev/null || true
 sync
 df -h "${MNT}" || true
 ls -lh "${IMG_NAME}"
-echo "ГОТОВО! Образ ${IMG_NAME} (v18.6 Ultra-Low-Power + BSOD + 3D + HDMI/VGA) успешно собран!"
+echo "ГОТОВО! Образ ${IMG_NAME} (v18.9 Ultra-Low-Power + BSOD + 3D + HDMI/VGA) успешно собран!"

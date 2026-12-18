@@ -75,12 +75,13 @@ static uint32_t* g_backbuf = NULL;
 static uint32_t* g_prevbuf = NULL;
 static int       g_fb_full_dirty = 1;
 static uint32_t* g_wp_cache = NULL;
+static uint32_t* g_setup_bg_cache = NULL;
 static int       g_wp_cache_id = -1, g_wp_cache_w = 0, g_wp_cache_h = 0;
 static int       g_drawn_cx = -100, g_drawn_cy = -100;
-static int       g_ui_sounds = 1, g_headless = 0;
+static int       g_ui_sounds = 1, g_headless = 0, g_in_setup = 0;
 static _Atomic int g_need_redraw = 1;
 static volatile sig_atomic_t g_stop_req = 0;
-static volatile pid_t g_setup_music_pid = -1;
+static _Atomic pid_t g_setup_music_pid = -1;
 static int g_wake_pipe[2] = { -1, -1 };
 
 static void wake_pipe_init(void) {
@@ -170,6 +171,7 @@ static void kos27_cleanup_atexit(void) {
     free(g_backbuf); g_backbuf = NULL;
     free(g_prevbuf); g_prevbuf = NULL;
     free(g_wp_cache); g_wp_cache = NULL;
+    free(g_setup_bg_cache); g_setup_bg_cache = NULL;
     if (g_wake_pipe[0] >= 0) { close(g_wake_pipe[0]); g_wake_pipe[0] = -1; }
     if (g_wake_pipe[1] >= 0) { close(g_wake_pipe[1]); g_wake_pipe[1] = -1; }
 }
@@ -583,7 +585,7 @@ static void audio_get_card(char* out, size_t n) {
 }
 static void audio_apply_volume(void) {
     if (g_headless) return;
-    char card[8], cmd[256]; audio_get_card(card, sizeof(card));
+    char card[16], cmd[256]; audio_get_card(card, sizeof(card));
     if (g_sound_muted || g_volume_pct <= 0) {
         snprintf(cmd, sizeof(cmd), "amixer -c %s -q sset Master mute 2>/dev/null; pactl set-sink-mute @DEFAULT_SINK@ 1 2>/dev/null", card);
     } else {
@@ -603,14 +605,16 @@ static void play_sound_async_ex(const char* name, int force_ui) {
         if (now_ms - last_click_ms < 55) return;
         last_click_ms = now_ms;
     }
-    char p[160]; snprintf(p, sizeof(p), "%s/%s.wav", KOS_SOUNDS_DIR, name);
+    char p[160]; snprintf(p, sizeof(p), "/tmp/kos27_sounds/%s.wav", name);
+    if (access(p, R_OK) != 0) snprintf(p, sizeof(p), "%s/%s.wav", KOS_SOUNDS_DIR, name);
     char* av[] = {"aplay","-q",p,NULL}; spawn_detached(av);
 }
 static void play_sound_async(const char* name) { play_sound_async_ex(name, 0); }
 static void play_sound_sync(const char* name) {
     if (g_headless || g_sound_muted || g_volume_pct <= 0) return;
-    char p[160]; snprintf(p, sizeof(p), "%s/%s.wav", KOS_SOUNDS_DIR, name);
-    pid_t pid = fork(); if (pid == 0) { int dn = open("/dev/null", O_RDWR); if (dn >= 0) { dup2(dn,0); dup2(dn,1); dup2(dn,2); close(dn); } execlp("aplay","aplay","-q",p,(char*)NULL); _exit(127); }
+    char p[160]; snprintf(p, sizeof(p), "/tmp/kos27_sounds/%s.wav", name);
+    if (access(p, R_OK) != 0) snprintf(p, sizeof(p), "%s/%s.wav", KOS_SOUNDS_DIR, name);
+    pid_t pid = fork(); if (pid == 0) { int dn = open("/dev/null", O_RDWR | O_CLOEXEC); if (dn >= 0) { dup2(dn,0); dup2(dn,1); dup2(dn,2); close(dn); } execlp("aplay","aplay","-q",p,(char*)NULL); _exit(127); }
     else if (pid > 0) { int st = 0; waitpid(pid, &st, 0); }
 }
 
@@ -760,11 +764,19 @@ static int hit_min_btn  (int mx, int my, int x, int y, int w) { return in_rect(m
 static int hit_max_btn  (int mx, int my, int x, int y, int w) { return in_rect(mx, my, x + w - 45, y + 7, 18, 18); }
 static int hit_close_btn(int mx, int my, int x, int y, int w) { return in_rect(mx, my, x + w - 25, y + 7, 18, 18); }
 static int hit_titlebar (int mx, int my, int x, int y, int w) { return in_rect(mx, my, x + 4, y + 4, w - 72, 24); }
+/* Returns resize bitmask: 1=Right, 2=Bottom, 4=Left, 8=Top (includes 6px outer halo for easy touchpad grab!) */
 static int hit_resize_zone(int mx, int my, int x, int y, int w, int h) {
-    if (in_rect(mx, my, x + w - 18, y + h - 18, 18, 18)) return 3;
+    if (!in_rect(mx, my, x - 6, y - 6, w + 12, h + 12)) return 0;
+    /* Corners first (22x22 grab zone) */
+    if (in_rect(mx, my, x + w - 16, y + h - 16, 22, 22)) return (1 | 2);
+    if (in_rect(mx, my, x - 6,      y + h - 16, 22, 22)) return (4 | 2);
+    if (in_rect(mx, my, x - 6,      y - 6,      18, 18)) return (4 | 8);
+    if (in_rect(mx, my, x + w - 12, y - 6,      18, 12)) return (1 | 8);
     int m = 0;
-    if (in_rect(mx, my, x + w - 7, y + 28, 7, h - 28)) m |= 1;
-    if (in_rect(mx, my, x + 6, y + h - 7, w - 6, 7))   m |= 2;
+    if (mx >= x + w - 8 && mx < x + w + 6 && my >= y + 26 && my < y + h + 6) m |= 1;
+    if (mx >= x - 6     && mx < x + 8     && my >= y + 26 && my < y + h + 6) m |= 4;
+    if (my >= y + h - 8 && my < y + h + 6 && mx >= x - 6  && mx < x + w + 6) m |= 2;
+    if (my >= y - 6     && my < y + 4     && mx >= x - 6  && mx < x + w + 6) m |= 8;
     return m;
 }
 
@@ -777,6 +789,8 @@ static int hit_resize_zone(int mx, int my, int x, int y, int w, int h) {
 #include "kos27_display.h"
 #include "kos27_kosrar.h"
 #include "kos27_diag.h"
+static void launch_real_browser(const char* url);
+#include "kos27_av.h"
 
 /* ---------------- Accurate ACPI Battery ---------------- */
 typedef struct { int present, on_ac, charging, pct, mins_to_full, mins_to_empty; char name[32]; } BatState;
@@ -881,7 +895,7 @@ static void* wifi_scan_thread(void* arg) {
 typedef struct { char ssid[64], pass[64]; } WifiConnArgs;
 static void* wifi_connect_thread(void* varg) {
     WifiConnArgs* a = (WifiConnArgs*)varg; pid_t pid = fork(); int ok = 0;
-    if (pid == 0) { int dn = open("/dev/null", O_WRONLY); if (dn>=0){dup2(dn,1);dup2(dn,2);close(dn);} if (a->pass[0]){char* av[]={"nmcli","dev","wifi","connect",a->ssid,"password",a->pass,NULL};execvp("nmcli",av);} else {char* av[]={"nmcli","dev","wifi","connect",a->ssid,NULL};execvp("nmcli",av);} _exit(127); }
+    if (pid == 0) { int dn = open("/dev/null", O_WRONLY | O_CLOEXEC); if (dn>=0){dup2(dn,1);dup2(dn,2);close(dn);} if (a->pass[0]){char* av[]={"nmcli","dev","wifi","connect",a->ssid,"password",a->pass,NULL};execvp("nmcli",av);} else {char* av[]={"nmcli","dev","wifi","connect",a->ssid,NULL};execvp("nmcli",av);} _exit(127); }
     else if (pid > 0) { int st = 0; waitpid(pid, &st, 0); ok = (WIFEXITED(st) && WEXITSTATUS(st) == 0); }
     char sc[40]; utf8_to_cp1251(a->ssid, sc, 40); free(a);
     pthread_mutex_lock(&g_wifi_mtx);
@@ -893,7 +907,7 @@ static void wifi_start_scan(void) { pthread_mutex_lock(&g_wifi_mtx); if (g_wifi_
 static void wifi_start_connect(void) { pthread_mutex_lock(&g_wifi_mtx); if (g_wifi_busy||g_wifi_cnt<=0||g_wifi_sel>=g_wifi_cnt){pthread_mutex_unlock(&g_wifi_mtx);return;} g_wifi_busy=1; strcpy(g_wifi_status,"\317\356\344\352\353\376\367\345\355\350\345..."); WifiConnArgs* a=(WifiConnArgs*)calloc(1,sizeof(WifiConnArgs)); if (!a){g_wifi_busy=0;pthread_mutex_unlock(&g_wifi_mtx);return;} snprintf(a->ssid,sizeof(a->ssid),"%.62s",g_wifi_nets[g_wifi_sel].ssid_utf8); cp1251_to_utf8(g_wifi_pass,a->pass,64); pthread_mutex_unlock(&g_wifi_mtx); pthread_t th; if (pthread_create(&th,NULL,wifi_connect_thread,a)==0) pthread_detach(th); else { free(a); pthread_mutex_lock(&g_wifi_mtx); g_wifi_busy=0; pthread_mutex_unlock(&g_wifi_mtx); } }
 
 /* ---------------- Persistent Config & Setup ---------------- */
-static int g_in_setup = 0, g_setup_step = 0, g_key_ok = 0, g_wallpaper = 0, g_mouse_sens = 1, g_kbd_ru = 1;
+static int g_setup_step = 0, g_key_ok = 0, g_wallpaper = 0, g_mouse_sens = 1, g_kbd_ru = 1;
 static char g_key_buf[24] = "", g_key_msg[64] = "", g_username[24] = "\317\356\353\374\347\356\342\340\362\345\353\374", g_cpu_brand[64] = "Intel Core i5-5200U", g_settings_msg[64] = "";
 static char g_gpu_info[88] = "Intel HD Graphics 5500 [3D: OpenGL + Vulkan]";
 static int  g_gpu_3d_ok = 0;
@@ -980,10 +994,28 @@ static int config_load(void) {
     return inst == 1;
 }
 static int config_save(void) {
-    mkdir(KOS_DATA_DIR,0755); FILE* f = fopen(KOS_CFG_PATH,"w"); if (!f) return 0;
-    fprintf(f,"installed=1\nwallpaper=%d\nmouse_sens=%d\nvolume=%d\nmuted=%d\nbrightness=%d\nnight=%d\nui_sounds=%d\nkbd_ru=%d\nuser=%s\n",
-            g_wallpaper, g_mouse_sens, g_volume_pct, g_sound_muted, g_brightness, g_night_light, g_ui_sounds, g_kbd_ru, g_username);
-    fflush(f); fdatasync(fileno(f)); fclose(f); return 1;
+    mkdir(KOS_DATA_DIR, 0755);
+    char tmp_path[160];
+    snprintf(tmp_path, sizeof(tmp_path), "%s.tmp", KOS_CFG_PATH);
+    int fd = open(tmp_path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    if (fd < 0) return 0;
+    FILE* f = fdopen(fd, "w");
+    if (!f) { close(fd); unlink(tmp_path); return 0; }
+    int ok = (fprintf(f,
+        "installed=1\nwallpaper=%d\nmouse_sens=%d\nvolume=%d\nmuted=%d\nbrightness=%d\nnight=%d\nui_sounds=%d\nkbd_ru=%d\nuser=%s\n",
+        g_wallpaper, g_mouse_sens, g_volume_pct, g_sound_muted, g_brightness, g_night_light, g_ui_sounds, g_kbd_ru, g_username) > 0);
+    int fl_rc = fflush(f);
+    int sy_rc = (ok && fl_rc == 0) ? fdatasync(fileno(f)) : -1;
+    int cl_rc = fclose(f);
+    if (!ok || fl_rc != 0 || sy_rc != 0 || cl_rc != 0) {
+        unlink(tmp_path);
+        return 0;
+    }
+    if (rename(tmp_path, KOS_CFG_PATH) != 0) {
+        unlink(tmp_path);
+        return 0;
+    }
+    return 1;
 }
 
 /* ---------------- Games, Browser, Notepad, Paint, Calc, FileMgr, CMD ---------------- */
@@ -1043,9 +1075,12 @@ static void* browser_fetch_thread(void* varg) {
     int use_vpn = g_vpn_connected;
     pthread_mutex_unlock(&g_vpn_mtx);
     const char* pflag = use_vpn ? "--proxy socks5h://127.0.0.1:10808" : "";
-    snprintf(cmd, sizeof(cmd), "curl -sL %s --max-time 8 -A 'KOS27/18.6' '%s' 2>/dev/null | sed 's/<[^>]*>/ /g; s/\"extract\":\"/\\n--- \\n/g' | tr -s ' \\t' ' ' | head -c 16000", pflag, url);
-    FILE* fp = popen(cmd,"r"); char raw[16384]={0}; size_t nr = fp ? fread(raw,1,sizeof(raw)-1,fp) : 0; if (fp) pclose(fp);
-    raw[nr]=0; char cp[16384]; utf8_to_cp1251(raw, cp, sizeof(cp));
+    snprintf(cmd, sizeof(cmd), "curl -sL %s --max-time 8 -A 'KOS27/18.9' '%s' 2>/dev/null | sed 's/<[^>]*>/ /g; s/\"extract\":\"/\\n--- \\n/g' | tr -s ' \\t' ' ' | head -c 16000", pflag, url);
+    char* raw = (char*)calloc(1, 16384); char* cp = (char*)calloc(1, 16384);
+    FILE* fp = (raw && cp) ? popen(cmd,"r") : NULL;
+    size_t nr = fp ? fread(raw,1,16383,fp) : 0;
+    if (fp) pclose(fp);
+    if (raw && cp) { raw[nr]=0; utf8_to_cp1251(raw, cp, 16384); }
     pthread_mutex_lock(&g_br_mtx); g_br_lcnt=0; g_br_scroll=0;
     if (nr==0) { strcpy(g_br_lines[g_br_lcnt++],"\315\345 \363\344\340\353\356\361\374 \347\340\343\360\363\347\350\362\374 \361\362\360\340\355\350\366\363. \317\360\356\342\345\360\374\362\345 Wi-Fi \350\353\350 VPN."); strcpy(g_br_status,"\315\345\362 \361\356\345\344\350\355\345\355\350\377."); }
     else {
@@ -1053,7 +1088,7 @@ static void* browser_fetch_thread(void* varg) {
         while (*p && g_br_lcnt < BR_MAX_LINES) { while (*p==' '||*p=='\r'||*p=='\n') p++; if (!*p) break; char l[92]; int len=0; while (*p&&*p!='\n'&&*p!='\r'&&len<80) l[len++]=*p++; l[len]=0; if (len>0) strcpy(g_br_lines[g_br_lcnt++], l); }
         strcpy(g_br_status, use_vpn ? "\307\340\343\360\363\346\345\355\356 \367\345\360\345\347 VPN." : "\307\340\343\360\363\346\345\355\356 \367\345\360\345\347 Wi-Fi.");
     }
-    g_br_busy=0; pthread_mutex_unlock(&g_br_mtx); kos_request_redraw(); return NULL;
+    g_br_busy=0; pthread_mutex_unlock(&g_br_mtx); free(raw); free(cp); kos_request_redraw(); return NULL;
 }
 static void browser_go(const char* u) { pthread_mutex_lock(&g_br_mtx); if (g_br_busy){pthread_mutex_unlock(&g_br_mtx);return;} g_br_busy=1; strcpy(g_br_status,"\307\340\343\360\363\347\352\340..."); char* q=strdup(u); if (!q){g_br_busy=0;pthread_mutex_unlock(&g_br_mtx);return;} pthread_mutex_unlock(&g_br_mtx); pthread_t th; if (pthread_create(&th,NULL,browser_fetch_thread,q)==0) pthread_detach(th); else { free(q); pthread_mutex_lock(&g_br_mtx); g_br_busy=0; pthread_mutex_unlock(&g_br_mtx); } }
 
@@ -1117,38 +1152,46 @@ static void fm_paste_here(void) {
     if (!g_fm_copy_src[0] || !g_fm_copy_name[0]) { strcpy(g_fm_status, "\301\363\364\345\360 \364\340\351\353\356\342 \357\363\361\362."); return; }
     char dst[320]; snprintf(dst, sizeof(dst), "%.175s/%.126s", g_fm_cur_dir, g_fm_copy_name);
     if (strcmp(dst, g_fm_copy_src) == 0) snprintf(dst, sizeof(dst), "%.175s/Copy_%.120s", g_fm_cur_dir, g_fm_copy_name);
-    FILE* fi = fopen(g_fm_copy_src, "rb"); if (!fi) { strcpy(g_fm_status, "\310\361\365\356\344\355\373\351 \364\340\351\353 \355\345 \355\340\351\344\345\355."); return; }
-    FILE* fo = fopen(dst, "wb"); if (!fo) { fclose(fi); strcpy(g_fm_status, "\315\345\362 \357\360\340\342 \347\340\357\350\361\350 \355\340 \344\350\361\352."); return; }
-    char buf[16384]; size_t n; int ok = 1;
-    while ((n = fread(buf, 1, sizeof(buf), fi)) > 0) {
-        if (fwrite(buf, 1, n, fo) != n) { ok = 0; break; }
-    }
-    if (ferror(fi)) ok = 0;
-    fclose(fi);
-    if (fflush(fo) != 0 || fclose(fo) != 0) ok = 0;
+    int rc = kos27_copy_file_excl(g_fm_copy_src, dst);
     fm_refresh(); sys_poll_stats();
-    if (ok) {
+    if (rc == 1) {
         snprintf(g_fm_status, sizeof(g_fm_status), "\302\361\362\340\342\353\345\355\356: %.42s", g_fm_copy_name);
         play_sound_async("ding");
+    } else if (rc == -1) {
+        strcpy(g_fm_status, "\324\340\351\353 \361 \362\340\352\350\354 \350\354\345\355\345\354 \363\346\345 \361\363\371\345\361\362\342\363\345\362 (\347\340\371\350\362\340 \356\362 \357\345\360\345\347\340\357\350\361\350).");
+        play_sound_async("error");
     } else {
-        unlink(dst);
-        strcpy(g_fm_status, "\316\370\350\341\352\340 \347\340\357\350\361\350 (\342\356\347\354\356\346\355\356, \344\350\361\352 \347\340\357\356\353\355\345\355).");
+        strcpy(g_fm_status, "\316\370\350\341\352\340 \352\356\357\350\360\356\342\340\355\350\377 (\355\345\362 \354\345\361\362\340 \350\353\350 \357\360\340\342 \347\340\357\350\361\350).");
         play_sound_async("error");
     }
 }
 
 static void fm_new_txt_file(void) {
     char fn[32], fp[256];
-    do {
+    FILE* f = NULL;
+    while (g_newfile_seq <= 999) {
         snprintf(fn, sizeof(fn), "Noviy_%02d.txt", g_newfile_seq++);
         snprintf(fp, sizeof(fp), "%.175s/%s", g_fm_cur_dir, fn);
-    } while (access(fp, F_OK) == 0 && g_newfile_seq < 999);
-    FILE* f = fopen(fp, "w");
-    if (f) {
-        int ok = (fprintf(f, "\315\356\342\373\351 \344\356\352\363\354\345\355\362 KOS27\n") > 0 && fflush(f) == 0);
-        if (fclose(f) != 0) ok = 0;
-        if (ok) { fm_refresh(); snprintf(g_fm_status, sizeof(g_fm_status), "\321\356\347\344\340\355 \364\340\351\353: %s", fn); play_sound_async("ding"); }
-        else    { unlink(fp); strcpy(g_fm_status, "\316\370\350\341\352\340 \347\340\357\350\361\350 \364\340\351\353\340 (\344\350\361\352 \357\356\353\356\355?)."); play_sound_async("error"); }
+        f = fopen(fp, "wx");
+        if (f) break;
+        if (errno != EEXIST) break;
+    }
+    if (!f) {
+        strcpy(g_fm_status, "\315\345 \363\344\340\353\356\361\374 \361\356\347\344\340\362\374 \355\356\342\373\351 \364\340\351\353 (\342\361\345 \355\356\354\345\360\340 \347\340\355\377\362\373 \350\353\350 \355\345\362 \357\360\340\342).");
+        play_sound_async("error");
+        return;
+    }
+    int ok = (fprintf(f, "\315\356\342\373\351 \344\356\352\363\354\345\355\362 KOS27\n") > 0);
+    int fl_rc = fflush(f);
+    int cl_rc = fclose(f);
+    if (ok && fl_rc == 0 && cl_rc == 0) {
+        fm_refresh();
+        snprintf(g_fm_status, sizeof(g_fm_status), "\321\356\347\344\340\355 \364\340\351\353: %s", fn);
+        play_sound_async("ding");
+    } else {
+        unlink(fp);
+        strcpy(g_fm_status, "\316\370\350\341\352\340 \347\340\357\350\361\350 \364\340\351\353\340 (\344\350\361\352 \357\356\353\356\355?).");
+        play_sound_async("error");
     }
 }
 
@@ -1179,11 +1222,11 @@ static void notepad_open_path(const char* dir, const char* name) {
         unlink(tmp_txt);
         int pfd[2];
         char status_line[32] = "";
-        if (pipe(pfd) == 0) {
+        if (pipe2(pfd, O_CLOEXEC) == 0) {
             pid_t pid = fork();
             if (pid == 0) {
                 close(pfd[0]); dup2(pfd[1], 1); close(pfd[1]);
-                int dn = open("/dev/null", O_RDWR); if (dn >= 0) { dup2(dn,0); dup2(dn,2); close(dn); }
+                int dn = open("/dev/null", O_RDWR | O_CLOEXEC); if (dn >= 0) { dup2(dn,0); dup2(dn,2); close(dn); }
                 execlp("python3", "python3", "/usr/local/bin/kos27-file2txt.py", p, tmp_txt, (char*)NULL);
                 _exit(127);
             } else if (pid > 0) {
@@ -1305,7 +1348,7 @@ enum AppId {
     APP_CAMERA=5, APP_PPT=6, APP_MINES=7, APP_SNAKE=8, APP_NOTEPAD=9,
     APP_PAINT=10, APP_CALC=11, APP_CALENDAR=12, APP_FILEMGR=13,
     APP_CMD=14, APP_WIFI=15, APP_BATTERY=16, APP_PHOTO=17, APP_BT=18,
-    APP_TASKMGR=19, APP_MEDIA=20, APP_INSTALLER=21, APP_DISPLAY=22, APP_KOSRAR=23, APP_DIAG=24, APP_COUNT=25,
+    APP_TASKMGR=19, APP_MEDIA=20, APP_INSTALLER=21, APP_DISPLAY=22, APP_KOSRAR=23, APP_DIAG=24, APP_AV=25, APP_COUNT=26,
     ACT_CHROMIUM=100, ACT_YOUTUBE=101, ACT_SCREENSHOT=102, ACT_STEAM=103, ACT_3DTEST=104
 };
 static const char* APP_TITLES[APP_COUNT] = {
@@ -1313,10 +1356,10 @@ static const char* APP_TITLES[APP_COUNT] = {
     "\312\340\354\345\360\340 \350 \354\350\352\360\356\364\356\355","\317\360\345\347\345\355\362\340\366\350\350","\321\340\357\270\360","\307\354\345\351\352\340","\301\353\356\352\355\356\362",
     "\320\350\361\356\342\340\355\350\345","\312\340\353\374\352\363\353\377\362\356\360","\312\340\353\345\355\344\340\360\374","\317\360\356\342\356\344\355\350\352","\312\356\354\340\355\344\355\340\377 \361\362\360\356\352\340",
     "\321\345\362\374 \350 Wi-Fi","\301\340\362\340\360\345\377","\317\360\356\361\354\356\362\360 \364\356\362\356","Bluetooth",
-    "\304\350\361\357\345\362\367\345\360 \347\340\344\340\367","\314\345\344\350\340\357\353\345\345\360","\323\361\362\340\355\356\342\352\340 \355\340 \344\350\361\352","\335\352\360\340\355 (HDMI / VGA)","KOSRAR (\300\360\365\350\342\373)","\317\360\356\342\345\360\352\340 \361\350\361\362\345\354\373"
+    "\304\350\361\357\345\362\367\345\360 \347\340\344\340\367","\314\345\344\350\340\357\353\345\345\360","\323\361\362\340\355\356\342\352\340 \355\340 \344\350\361\352","\335\352\360\340\355 (HDMI / VGA)","KOSRAR (\300\360\365\350\342\373)","\317\360\356\342\345\360\352\340 \361\350\361\362\345\354\373","\300\355\362\350\342\350\360\363\361 (VirusTotal)"
 };
 static const char* DESK_LABELS[3] = { "\314\356\351 \352\356\354\357\374\376\362\345\360", "\312\356\360\347\350\355\340", "\315\340\361\362\360\356\351\352\350" };
-#define SM_CNT 22
+#define SM_CNT 23
 typedef struct { const char* label; uint32_t col; int app_id, sep; } SmItem;
 static const SmItem SM_ITEMS[SM_CNT] = {
     { "\301\360\340\363\347\345\360 (Chromium)",     C_CYAN,   ACT_CHROMIUM,  0 },
@@ -1339,6 +1382,7 @@ static const SmItem SM_ITEMS[SM_CNT] = {
     { "\317\360\356\342\356\344\355\350\352 (C: / D:)",    C_YELLOW, APP_FILEMGR,   1 },
     { "KOSRAR (\300\360\365\350\342\373 ZIP/RAR/7Z)", C_PURPLE, APP_KOSRAR, 0 },
     { "\304\350\361\357\345\362\367\345\360 \347\340\344\340\367",        C_GREEN,  APP_TASKMGR,   0 },
+    { "\300\355\362\350\342\350\360\363\361 (VirusTotal)", C_GREEN, APP_AV, 0 },
     { "\317\360\356\342\345\360\352\340 \361\350\361\362\345\354\373 (Diag)", C_BGREEN, APP_DIAG,    0 },
     { "\312\356\354\340\355\344\355\340\377 \361\362\360\356\352\340",       C_BLACK,  APP_CMD,       0 }
 };
@@ -1346,7 +1390,7 @@ static const SmItem SM_ITEMS[SM_CNT] = {
 typedef struct { int open, minimized, maximized, x, y, w, h, rx, ry, rw, rh, min_w, min_h; } KosWin;
 static KosWin g_wins[APP_COUNT];
 static int g_zorder[APP_COUNT], g_zcnt = 0, g_drag_app = -1, g_drag_ox = 0, g_drag_oy = 0;
-static int g_resize_app = -1, g_resize_mask = 0, g_resize_sx = 0, g_resize_sy = 0, g_resize_sw = 0, g_resize_sh = 0;
+static int g_resize_app = -1, g_resize_mask = 0, g_resize_sx = 0, g_resize_sy = 0, g_resize_ox = 0, g_resize_oy = 0, g_resize_sw = 0, g_resize_sh = 0;
 static int g_desk_sel = 0, g_start_open = 0, g_start_sel = 0, g_vol_open = 0, g_brt_open = 0, g_in_sleep = 0;
 static int g_cur_x = 680, g_cur_y = 380;
 
@@ -1356,15 +1400,18 @@ static void wm_init_defaults(void) {
         {640,420}, {780,520}, {344,426}, {516,426}, {560,400},
         {580,406}, {300,366}, {460,340}, {620,420}, {560,350},
         {590,450}, {460,310}, {610,430}, {560,410},
-        {520,440}, {560,400}, {580,370}, {620,446}, {640,440}, {660,470}
+        {520,440}, {560,400}, {580,370}, {620,446}, {640,440}, {660,470}, {660,470}
     };
     memset(g_wins, 0, sizeof(g_wins)); g_zcnt = 0;
     for (int i = 0; i < APP_COUNT; i++) {
         int dw = dims[i][0] > g_scr_w - 24 ? g_scr_w - 24 : dims[i][0];
         int dh = dims[i][1] > g_scr_h - 48 ? g_scr_h - 48 : dims[i][1];
         g_wins[i].w = dw; g_wins[i].h = dh;
-        g_wins[i].min_w = (i == APP_TRASH) ? 480 : ((i == APP_MEDIA) ? 470 : ((i == APP_NOTEPAD || i == APP_CMD || i == APP_IE) ? 420 : dw));
-        g_wins[i].min_h = (i == APP_NOTEPAD || i == APP_CMD || i == APP_IE || i == APP_TRASH || i == APP_MEDIA || i == APP_FILEMGR) ? 280 : dh;
+        g_wins[i].min_w = (i == APP_TRASH) ? 480 : ((i == APP_MEDIA) ? 470 :
+                          ((i == APP_NOTEPAD || i == APP_CMD || i == APP_IE || i == APP_WIFI || i == APP_BT) ? 420 :
+                          ((i == APP_DIAG || i == APP_AV || i == APP_KOSRAR || i == APP_FILEMGR) ? 560 : (dw > 360 ? dw - 80 : dw))));
+        g_wins[i].min_h = (i == APP_NOTEPAD || i == APP_CMD || i == APP_IE || i == APP_TRASH || i == APP_MEDIA ||
+                           i == APP_FILEMGR || i == APP_WIFI || i == APP_BT || i == APP_DIAG || i == APP_AV || i == APP_KOSRAR) ? 300 : (dh > 280 ? dh - 40 : dh);
         if (g_wins[i].min_w > dw) g_wins[i].min_w = dw;
         if (g_wins[i].min_h > dh) g_wins[i].min_h = dh;
         g_wins[i].x = 120 + (i % 5) * 40; g_wins[i].y = 26 + (i % 4) * 30;
@@ -1410,19 +1457,36 @@ static void wm_maximize_toggle(int app) {
 static void wm_apply_resize(int mx, int my) {
     if (g_resize_app < 0 || g_resize_app >= APP_COUNT) return;
     KosWin* wn = &g_wins[g_resize_app];
+    int dx = mx - g_resize_sx, dy = my - g_resize_sy;
     if (g_resize_mask & 1) {
-        int nw = g_resize_sw + (mx - g_resize_sx);
+        int nw = g_resize_sw + dx;
         int max_w = g_scr_w - wn->x;
         if (nw < wn->min_w) nw = wn->min_w;
         if (nw > max_w) nw = max_w;
         wn->w = nw;
     }
+    if (g_resize_mask & 4) {
+        int right = g_resize_ox + g_resize_sw;
+        int nx = g_resize_ox + dx;
+        if (nx < 0) nx = 0;
+        if (right - nx < wn->min_w) nx = right - wn->min_w;
+        wn->x = nx;
+        wn->w = right - nx;
+    }
     if (g_resize_mask & 2) {
-        int nh = g_resize_sh + (my - g_resize_sy);
+        int nh = g_resize_sh + dy;
         int max_h = (g_scr_h - 32) - wn->y;
         if (nh < wn->min_h) nh = wn->min_h;
         if (nh > max_h) nh = max_h;
         wn->h = nh;
+    }
+    if (g_resize_mask & 8) {
+        int bottom = g_resize_oy + g_resize_sh;
+        int ny = g_resize_oy + dy;
+        if (ny < 0) ny = 0;
+        if (bottom - ny < wn->min_h) ny = bottom - wn->min_h;
+        wn->y = ny;
+        wn->h = bottom - ny;
     }
     g_need_redraw = 1;
 }
@@ -1471,6 +1535,7 @@ static void open_app(int app) {
     else if (app == APP_INSTALLER) inst_scan_disks();
     else if (app == APP_DISPLAY) { disp_load_cfg(); disp_scan_ports(); }
     else if (app == APP_DIAG && !g_diag_has_run) { diag_start(0); }
+    else if (app == APP_AV) { av_load_vt_key(); ext_drives_scan(); }
     else if (app == APP_VPN) { if (!g_vpn_link[0]) vpn_load_saved_link(); }
     else if (app == APP_CAMERA) { cam_start(); mic_monitor_start(); }
     else if (app == APP_PPT && !g_ppt.inited) ppt_init(g_username);
@@ -1681,7 +1746,7 @@ static void do_sleep(void) {
 
 static void kos27_stop_bg_media(void) {
     if (g_setup_music_pid > 0) { kill(g_setup_music_pid, SIGTERM); g_setup_music_pid = -1; }
-    cam_stop(); mic_rec_stop(); mic_monitor_stop(); media_stop();
+    av_cancel_scan(); cam_stop(); mic_rec_stop(); mic_monitor_stop(); media_stop();
     vpn_disconnect_ex(1);
 }
 
@@ -1693,7 +1758,7 @@ static void kos27_exec_power_action(int is_reboot, const char* msg) {
     play_sound_sync("shutdown");
     if (g_headless) _exit(42);
     /* Mark intentional poweroff so kos27-init.sh NEVER restarts shell or drops to CLI! */
-    int pf = open("/tmp/kos27_power_exit", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    int pf = open("/tmp/kos27_power_exit", O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
     if (pf >= 0) close(pf);
     (void)system("umount -l /media/kos27/* >/dev/null 2>&1 || true");
     sync();
@@ -1861,7 +1926,7 @@ static void draw_single_window(int app, int active) {
         draw_bevel_box(rx + 12, wy + 94, rw - 24, 24, C_BLACK, 1);
         int ml = g_mic_level; int mfw = ((rw - 28) * ml) / 100;
         if (mfw > 0) fill_hgrad(rx + 14, wy + 96, mfw, 20, C_BGREEN, (ml > 75) ? C_BRED : C_YELLOW);
-        char ml_s[24]; snprintf(ml_s, sizeof(ml_s), "\303\360\356\354\352\356\361\362\374 \342\365\356\344\340: %d%%", ml);
+        char ml_s[36]; snprintf(ml_s, sizeof(ml_s), "\303\360\356\354\352\356\361\362\374 \342\365\356\344\340: %d%%", ml);
         draw_text(rx + 12, wy + 126, ml_s, C_MUTED, 0);
 
         draw_toggle_btn(rx + 12, wy + 156, rw - 24, 32, g_mic_rec_active ? "\316\361\362\340\355\356\342\350\362\374 \347\340\357\350\361\374" : "\307\340\357\350\361\340\362\374 \343\356\353\356\361 (.wav)", g_mic_rec_active);
@@ -1957,7 +2022,7 @@ static void draw_single_window(int app, int active) {
             draw_text(wx+28, ry, ln, sel ? C_WHITE : C_INK, 0);
             int bx = wx+ww-108, sig = g_wifi_nets[i].signal;
             for (int b=0;b<4;b++) fill_rect(bx+b*6, ry+12-b*3, 4, 3+b*3, (sig>=(b+1)*22)?(sel?C_YELLOW:C_BGREEN):C_DARK);
-            char sp[10]; snprintf(sp, sizeof(sp), "%d%%", sig); draw_text(bx+30, ry, sp, sel ? C_WHITE : C_MUTED, 0);
+            char sp[16]; snprintf(sp, sizeof(sp), "%d%%", sig); draw_text(bx+30, ry, sp, sel ? C_WHITE : C_MUTED, 0);
         }
         draw_text(wx+16, wy+326, "\317\340\360\356\353\374 Wi-Fi:", C_INK, 0); draw_bevel_box(wx+116, wy+320, 294, 28, C_WHITE, 1);
         char pd[52]; snprintf(pd, sizeof(pd), "%s_", g_wifi_pass); draw_text(wx+124, wy+326, pd, C_INK, 0);
@@ -1987,7 +2052,7 @@ static void draw_single_window(int app, int active) {
         static const int bp[5]={20,40,60,80,100}; static const char* bl[5]={"20%","40%","60%","80%","100%"};
         for (int i=0;i<5;i++) draw_toggle_btn(wx+20+i*110, wy+240, 100, 26, bl[i], abs(g_brightness-bp[i])<=10);
         draw_toggle_btn(wx+20, wy+282, 260, 28, g_ui_sounds?"\307\342\363\352\350 \350\355\362\345\360\364\345\351\361\340: \302\312\313":"\307\342\363\352\350 \350\355\362\345\360\364\345\351\361\340: \302\333\312\313", g_ui_sounds);
-        draw_button(wx+292, wy+282, 122, 28, "\322\345\361\362 \347\342\363\352\340"); draw_button(wx+420, wy+282, 140, 28, "\335\352\360\340\355 HDMI/VGA");
+        draw_button(wx+292, wy+282, 122, 28, "\322\345\361\362 \347\342\363\352\340"); draw_button(wx+420, wy+282, 140, 28, "\335\352\360\340\355 / \320\340\347\360\345\370.");
         draw_bevel_box(wx+20, wy+322, ww-40, 92, C_WHITE, 1);
         char ln[88]; snprintf(ln, sizeof(ln), "\335\352\360\340\355: %dx%d | \337\360\352\356\361\362\374: %d%% | \303\360\356\354\352\356\361\362\374: %d%%", g_scr_w, g_scr_h, g_brightness, g_volume_pct); draw_text(wx+30, wy+334, ln, C_INK, 0);
         draw_text(wx+30, wy+356, g_cpu_brand, C_MUTED, 0);
@@ -2060,7 +2125,7 @@ static void draw_single_window(int app, int active) {
         static const char* L[5][4]={{"C","CE","+/-","/"},{"7","8","9","*"},{"4","5","6","-"},{"1","2","3","+"},{"0","00","=","="}};
         for (int r=0;r<5;r++) for (int c=0;c<4;c++) draw_button(wx+18+c*67, wy+92+r*48, 60, 40, L[r][c]);
     } else if (app == APP_CALENDAR) {
-        time_t now=time(NULL); struct tm tmb; struct tm* tm=localtime_r(&now, &tmb); char dt[64]; snprintf(dt,sizeof(dt),"\302\360\345\354\377: %02d:%02d:%02d  \304\340\362\340: %02d.%02d.%04d",tm->tm_hour,tm->tm_min,tm->tm_sec,tm->tm_mday,tm->tm_mon+1,tm->tm_year+1900);
+        time_t now=time(NULL); struct tm tmb; struct tm* tm=localtime_r(&now, &tmb); char dt[96]; snprintf(dt,sizeof(dt),"\302\360\345\354\377: %02d:%02d:%02d  \304\340\362\340: %02d.%02d.%04d",tm->tm_hour,tm->tm_min,tm->tm_sec,tm->tm_mday,tm->tm_mon+1,tm->tm_year+1900);
         draw_text_bold(wx+24, wy+46, dt, C_NAVY, 0); draw_bevel_box(wx+24, wy+78, ww-48, 204, C_WHITE, 1);
         static const char* D[7]={"\317\355","\302\362","\321\360","\327\362","\317\362","\321\341","\302\361"}; for (int i=0;i<7;i++) draw_text_bold(wx+38+i*56, wy+88, D[i], i>=5?C_RED:C_NAVY, 0);
         int day=1; for (int r=0;r<5&&day<=31;r++) for (int c=0;c<7&&day<=31;c++) { int bx=wx+32+c*56,by=wy+114+r*30,td=(day==tm->tm_mday); if (td) fill_rect(bx,by,44,24,C_NAVY); char ds[16]; snprintf(ds,sizeof(ds),"%2d",day); draw_text_bold(bx+12,by+5,ds,td?C_WHITE:(c>=5?C_RED:C_INK),1); day++; }
@@ -2226,7 +2291,7 @@ static void draw_single_window(int app, int active) {
             draw_toggle_btn(wx+16 + i*148, wy+214, 142, 26, DISP_MODE_LABELS[i], g_disp_mode == i);
         }
 
-        draw_text_bold(wx+16, wy+248, "\320\340\347\360\345\370\345\355\350\345 HDMI / VGA (Full HD / 2K / 4K + \340\342\362\356-CVT \344\353\377 VGA):", C_NAVY, 0);
+        draw_text_bold(wx+16, wy+248, "\320\340\347\360\345\370\345\355\350\345 \375\352\360\340\355\340 \355\356\363\362\341\363\352\340 (Super-Res) \350 HDMI / VGA:", C_NAVY, 0);
         for (int i = 0; i < 6; i++) {
             int rx = wx + 16 + (i % 3) * 198;
             int ry = wy + 266 + (i / 3) * 30;
@@ -2247,7 +2312,7 @@ static void draw_single_window(int app, int active) {
         pthread_mutex_lock(&g_rar_mtx);
         fill_rect(wx+16, wy+36, ww-32, 50, C_NAVY);
         draw_kosrar_icon(wx+24, wy+44, 2);
-        char hd[96]; snprintf(hd, sizeof(hd), "KOSRAR v18.6  -  %.44s", g_rar_title);
+        char hd[96]; snprintf(hd, sizeof(hd), "KOSRAR v18.9  -  %.44s", g_rar_title);
         draw_text_bold(wx+64, wy+44, hd, C_WHITE, 0);
         draw_text(wx+64, wy+64, "\317\356\344\344\345\360\346\352\340: ZIP, RAR, 7Z, TAR, GZ, BZ2, XZ, ZST, CAB, ISO, DEB, APK", C_YELLOW, 0);
 
@@ -2289,14 +2354,14 @@ static void draw_single_window(int app, int active) {
         pthread_mutex_lock(&g_diag_mtx);
         uint32_t hdr_col = g_diag_busy ? C_BLUE : (g_diag_fail_cnt > 0 ? C_RED : (g_diag_warn_cnt > 0 ? 0x009C6810u : C_GREEN));
         fill_rect(wx+16, wy+36, ww-32, 46, hdr_col);
-        draw_text_bold(wx+26, wy+42, "\300\302\322\316\314\300\322\310\327\305\321\312\300\337 \317\320\316\302\305\320\312\300 \321\310\321\322\305\314\333 KOS27 v18.6", C_WHITE, 0);
+        draw_text_bold(wx+26, wy+42, "\300\302\322\316\314\300\322\310\327\305\321\312\300\337 \317\320\316\302\305\320\312\300 \321\310\321\322\305\314\333 KOS27 v18.9", C_WHITE, 0);
         int tot = g_diag_ok_cnt + g_diag_warn_cnt + g_diag_fail_cnt;
         int pct = (tot > 0) ? ((g_diag_ok_cnt * 100) / tot) : 0;
         char sum[128];
         if (g_diag_busy) snprintf(sum, sizeof(sum), "\302\373\357\356\353\355\377\345\362\361\377 \357\360\356\342\345\360\352\340 \363\347\353\356\342 HP ProBook 420 G2...");
         else if (tot > 0) snprintf(sum, sizeof(sum), "\310\362\356\343: %d OK   |   %d \317\320\305\304.   |   %d \316\330\310\301.   |   \307\344\356\360\356\342\374\345: %d%%",
                                    g_diag_ok_cnt, g_diag_warn_cnt, g_diag_fail_cnt, pct);
-        else snprintf(sum, sizeof(sum), "\303\356\362\356\342\356 \352 \347\340\357\363\361\352\363 \344\350\340\343\355\356\361\362\350\352\350 (16 \357\356\344\361\350\361\362\345\354).");
+        else snprintf(sum, sizeof(sum), "\303\356\362\356\342\356 \352 \347\340\357\363\361\352\363 \344\350\340\343\355\356\361\362\350\352\350 (17 \357\356\344\361\350\361\362\345\354).");
         draw_text(wx+26, wy+62, sum, C_LIGHT, 0);
 
         int dg_box_h = wh - 186; if (dg_box_h < 140) dg_box_h = 140;
@@ -2340,6 +2405,72 @@ static void draw_single_window(int app, int active) {
         draw_button(wx+446,    wy+wh-40, 56,  28, "\302\342\345\360\365");
         draw_button(wx+506,    wy+wh-40, 52,  28, "\302\355\350\347");
         draw_button(wx+ww-96,  wy+wh-40, 80,  28, "\307\340\352\360\373\362\374");
+    } else if (app == APP_AV) {
+        pthread_mutex_lock(&g_av_mtx);
+        uint32_t hdr_col = g_av_busy ? C_BLUE : (g_av_infected > 0 ? C_RED : (g_av_warns > 0 ? 0x009C6810u : C_GREEN));
+        fill_rect(wx+16, wy+36, ww-32, 46, hdr_col);
+        draw_icon(wx+22, wy+43, ICON_AV);
+        draw_text_bold(wx+62, wy+42, "\300\315\322\310\302\310\320\323\321 KOS27 v18.9  (USB Guard + VirusTotal)", C_WHITE, 0);
+        char avs[120];
+        if (g_av_busy) snprintf(avs, sizeof(avs), "\310\344\270\362 \357\360\356\342\345\360\352\340: %.36s (%d/%d)...", g_av_target_lbl, g_av_prog_cur, g_av_prog_tot);
+        else snprintf(avs, sizeof(avs), "\326\345\353\374: %.26s | \324\340\351\353\356\342: %d | \323\343\360\356\347: %d | VT: %d", g_av_target_lbl, g_av_cnt, g_av_infected, g_av_vt_cnt);
+        draw_text(wx+62, wy+62, avs, C_LIGHT, 0);
+
+        /* VirusTotal API Key Row (optional — browser VT report also works without key!) */
+        draw_text_bold(wx+16, wy+92, "VT API:", C_NAVY, 0);
+        draw_bevel_box(wx+72, wy+88, ww-270, 24, C_WHITE, 1);
+        char kmask[56];
+        if (g_av_vt_key[0]) snprintf(kmask, sizeof(kmask), "%.14s... (%d)_", g_av_vt_key, (int)strlen(g_av_vt_key));
+        else strcpy(kmask, "\302\361\362\340\342\374\362\345 \352\353\376\367 Ctrl+V (\350\353\350 \356\362\352\360. \342 \341\360\340\363\347\345\360\345)_");
+        draw_text(wx+78, wy+93, kmask, g_av_vt_key[0] ? C_NAVY : C_MUTED, 0);
+        draw_button(wx+ww-192, wy+88, 86, 24, "\321\356\365\360\340\355\350\362\374");
+        draw_button(wx+ww-102, wy+88, 86, 24, "\312\353\376\367 VT");
+
+        /* Target Quick Selector (USB D: / E: / C:\Zagruzki) */
+        draw_button(wx+16,  wy+118, 128, 24, "\317\360\356\342\345\360\350\362\374 USB");
+        draw_button(wx+150, wy+118, 134, 24, "C:\\Zagruzki");
+        draw_button(wx+290, wy+118, 136, 24, "\316\362\352\360\373\362\374 \342 VT");
+        if (g_av_busy) draw_button(wx+432, wy+118, 130, 24, "\317\360\356\357\363\361\362\350\362\374");
+        else           draw_button(wx+432, wy+118, 130, 24, "\302 \352\340\360\340\355\362\350\355");
+
+        /* Scan Results List */
+        int box_h = wh - 236; if (box_h < 100) box_h = 100;
+        draw_bevel_box(wx+16, wy+148, ww-32, box_h, C_WHITE, 1);
+        int max_rows = (box_h - 10) / 22; if (max_rows < 4) max_rows = 4;
+        if (g_av_scroll > g_av_cnt - max_rows) g_av_scroll = g_av_cnt - max_rows;
+        if (g_av_scroll < 0) g_av_scroll = 0;
+        if (g_av_cnt == 0) {
+            draw_text(wx+26, wy+170, g_av_busy ? "\302\373\367\350\361\353\345\355\350\345 SHA-256 \350 \347\340\357\360\356\361 \352 VirusTotal..." : "\302\361\362\340\342\374\362\345 USB-\364\353\345\370\352\363 \350\353\350 \342\373\341\345\360\350\362\345 \366\345\353\374 \342\373\370\345 \344\353\377 \357\360\356\342\345\360\352\350.", C_MUTED, 0);
+        } else {
+            for (int r = 0; r < max_rows && (g_av_scroll + r) < g_av_cnt; r++) {
+                int idx = g_av_scroll + r;
+                int ry = wy + 154 + r * 22;
+                int sel = (idx == g_av_sel);
+                if (sel) fill_rect(wx+19, ry-2, ww-38, 20, C_NAVY);
+                AvItem* it = &g_av_items[idx];
+                uint32_t bc = (it->state == 2) ? C_RED : ((it->state == 1) ? 0x00C87810u : C_GREEN);
+                const char* bl = (it->state == 2) ? "\302\310\320\323\321" : ((it->state == 1) ? "WARN" : "OK");
+                fill_rect(wx+24, ry, 52, 16, bc);
+                draw_text_bold(wx+27, ry+1, bl, C_WHITE, 0);
+                char fn_c[32]; snprintf(fn_c, sizeof(fn_c), "%.26s", it->rel);
+                draw_text_bold(wx+82, ry+1, fn_c, sel ? C_WHITE : C_INK, 0);
+                char dt_c[48]; snprintf(dt_c, sizeof(dt_c), "%.40s", it->detail);
+                draw_text(wx+296, ry+1, dt_c, sel ? C_YELLOW : C_MUTED, 0);
+            }
+        }
+
+        /* Status Bar */
+        int sy = wy + wh - 82;
+        draw_bevel_box(wx+16, sy, ww-32, 34, 0x00F4F7FCu, 1);
+        char st_c[96]; snprintf(st_c, sizeof(st_c), "%.80s", g_av_status);
+        draw_text_bold(wx+24, sy + 9, st_c, g_av_infected > 0 ? C_RED : C_NAVY, 0);
+        pthread_mutex_unlock(&g_av_mtx);
+
+        draw_button(wx+16,     wy+wh-40, 134, 28, "\321\352\340\355\350\360\356\342\340\362\374");
+        draw_button(wx+156,    wy+wh-40, 126, 28, "\317\360\356\357\363\361\362\350\362\374");
+        draw_button(wx+288,    wy+wh-40, 62,  28, "\302\342\345\360\365");
+        draw_button(wx+356,    wy+wh-40, 62,  28, "\302\355\350\347");
+        draw_button(wx+ww-100, wy+wh-40, 84,  28, "\307\340\352\360\373\362\374");
     }
 }
 
@@ -2432,7 +2563,7 @@ static void render_all(void) {
     /* 8. Language (310..354) */
     draw_text_bold(tr_x+317, ty+8, g_kbd_ru ? "\320\323\321" : "ENG", C_NAVY, 0); fill_rect(tr_x+354, ty+7, 1, 18, C_DARK);
     /* 9. Clock (354..434) */
-    time_t now = time(NULL); struct tm tmb; struct tm* tm = localtime_r(&now, &tmb); char clk[10]; snprintf(clk,sizeof(clk),"%02d:%02d",tm->tm_hour,tm->tm_min);
+    time_t now = time(NULL); struct tm tmb; struct tm* tm = localtime_r(&now, &tmb); char clk[24]; snprintf(clk,sizeof(clk),"%02d:%02d",tm->tm_hour,tm->tm_min);
     draw_text_bold(tr_x+370, ty+8, clk, C_INK, 1);
 
     /* Brief toast banner (thread-safe snapshot) */
@@ -2449,6 +2580,7 @@ static void render_all(void) {
     if (g_start_open) draw_start_menu();
     if (g_brt_open)   draw_brt_popup();
     if (g_vol_open)   draw_vol_popup();
+    draw_av_usb_popup();
     draw_cursor(); fb_present(0); fb_stamp_cursor_hw(g_cur_x, g_cur_y);
 }
 
@@ -2465,6 +2597,7 @@ static void handle_window_click(int app, int mx, int my, int is_right) {
         if (rmask) {
             g_resize_app = app; g_resize_mask = rmask;
             g_resize_sx = mx; g_resize_sy = my;
+            g_resize_ox = wx; g_resize_oy = wy;
             g_resize_sw = ww; g_resize_sh = wh;
             g_drag_app = -1;
             return;
@@ -2708,12 +2841,86 @@ static void handle_window_click(int app, int mx, int my, int is_right) {
             if (in_rect(mx,my,wx+19,wy+94+r*23,ww-38,21)) { g_diag_sel = g_diag_scroll + r; pthread_mutex_unlock(&g_diag_mtx); play_sound_async("click"); g_need_redraw=1; return; }
         }
         pthread_mutex_unlock(&g_diag_mtx);
+    } else if (app == APP_AV) {
+        if (in_rect(mx,my,wx+ww-100,wy+wh-40,84,28)) { wm_close(app); return; }
+        if (in_rect(mx,my,wx+ww-192,wy+88,86,24))    { av_save_vt_key(); return; }
+        if (in_rect(mx,my,wx+ww-102,wy+88,86,24))    { launch_real_browser("https://www.virustotal.com/gui/my-apikey"); return; }
+        if (in_rect(mx,my,wx+16,wy+118,128,24)) {
+            char mnt[96] = "", lbl[48] = "";
+            pthread_mutex_lock(&g_ext_mtx);
+            if (g_ext_cnt > 0) {
+                snprintf(mnt, sizeof(mnt), "%.90s", g_ext_drives[0].mount);
+                snprintf(lbl, sizeof(lbl), "USB %c: (%.24s)", g_ext_drives[0].letter, g_ext_drives[0].label);
+            }
+            pthread_mutex_unlock(&g_ext_mtx);
+            if (mnt[0]) av_start_scan(mnt, lbl);
+            else { ext_drives_scan(); show_toast("\302\361\362\340\342\374\362\345 USB-\364\353\345\370\352\363 (D:/E:)", 3); play_sound_async("error"); }
+            return;
+        }
+        if (in_rect(mx,my,wx+150,wy+118,134,24)) {
+            char dl[180]; snprintf(dl, sizeof(dl), "%s/Zagruzki", KOS_DRIVE_C);
+            av_start_scan(dl, "C:\\Zagruzki");
+            return;
+        }
+        if (in_rect(mx,my,wx+290,wy+118,136,24)) { av_open_selected_in_vt(); return; }
+        if (in_rect(mx,my,wx+432,wy+118,130,24)) {
+            pthread_mutex_lock(&g_av_mtx); int b = g_av_busy; pthread_mutex_unlock(&g_av_mtx);
+            if (b) av_cancel_scan(); else av_quarantine_selected();
+            return;
+        }
+        if (in_rect(mx,my,wx+16,wy+wh-40,134,28)) {
+            char tgt[180] = "", tlbl[64] = "";
+            pthread_mutex_lock(&g_av_mtx);
+            snprintf(tgt, sizeof(tgt), "%.176s", g_av_target_dir);
+            snprintf(tlbl, sizeof(tlbl), "%.60s", g_av_target_lbl);
+            pthread_mutex_unlock(&g_av_mtx);
+            if (!tgt[0]) { snprintf(tgt, sizeof(tgt), "%s/Zagruzki", KOS_DRIVE_C); strcpy(tlbl, "C:\\Zagruzki"); }
+            av_start_scan(tgt, tlbl);
+            return;
+        }
+        if (in_rect(mx,my,wx+156,wy+wh-40,126,28)) { av_cancel_scan(); return; }
+        if (in_rect(mx,my,wx+288,wy+wh-40,62,28))  { pthread_mutex_lock(&g_av_mtx); if (g_av_scroll > 0) g_av_scroll -= 4; if (g_av_scroll < 0) g_av_scroll = 0; pthread_mutex_unlock(&g_av_mtx); g_need_redraw=1; return; }
+        int av_vis = (wh - 246) / 22; if (av_vis < 4) av_vis = 4;
+        if (in_rect(mx,my,wx+356,wy+wh-40,62,28))  { pthread_mutex_lock(&g_av_mtx); if (g_av_scroll + av_vis < g_av_cnt) g_av_scroll += 4; pthread_mutex_unlock(&g_av_mtx); g_need_redraw=1; return; }
+        pthread_mutex_lock(&g_av_mtx);
+        for (int r = 0; r < av_vis && (g_av_scroll + r) < g_av_cnt; r++) {
+            if (in_rect(mx,my,wx+19,wy+152+r*22,ww-38,20)) { g_av_sel = g_av_scroll + r; pthread_mutex_unlock(&g_av_mtx); play_sound_async("click"); g_need_redraw=1; return; }
+        }
+        pthread_mutex_unlock(&g_av_mtx);
     } else if (in_rect(mx,my,wx+ww-104,wy+wh-40,86,28)) { wm_close(app); }
 }
 
 static void handle_click(int mx, int my, int is_right) {
     if (g_ppt.presenting) { if (g_ppt.cur + 1 < g_ppt.cnt) g_ppt.cur++; else g_ppt.presenting = 0; g_need_redraw = 1; return; }
     if (g_in_setup) { if (!is_right) setup98_handle_click(mx, my); return; }
+    {
+        pthread_mutex_lock(&g_av_mtx);
+        int avp = g_av_prompt_open;
+        pthread_mutex_unlock(&g_av_mtx);
+        if (avp && !is_right) {
+            int ax, ay, aw, ah; av_usb_popup_rect(&ax, &ay, &aw, &ah);
+            if (in_rect(mx, my, ax + 18, ay + ah - 42, 214, 28)) {
+                char mnt[96] = "", lbl[56] = "";
+                pthread_mutex_lock(&g_av_mtx);
+                g_av_prompt_open = 0;
+                snprintf(mnt, sizeof(mnt), "%.90s", g_av_prompt_mount);
+                snprintf(lbl, sizeof(lbl), "USB %c: (%.28s)", g_av_prompt_letter, g_av_prompt_label);
+                pthread_mutex_unlock(&g_av_mtx);
+                open_app(APP_AV);
+                if (mnt[0]) av_start_scan(mnt, lbl);
+                return;
+            }
+            if (in_rect(mx, my, ax + 242, ay + ah - 42, 118, 28)) {
+                pthread_mutex_lock(&g_av_mtx); g_av_prompt_open = 0; pthread_mutex_unlock(&g_av_mtx);
+                play_sound_async("click"); g_need_redraw = 1; return;
+            }
+            if (in_rect(mx, my, ax + aw - 110, ay + ah - 42, 92, 28)) {
+                pthread_mutex_lock(&g_av_mtx); g_av_prompt_open = 0; pthread_mutex_unlock(&g_av_mtx);
+                fm_select_drive(0); open_app(APP_FILEMGR); return;
+            }
+            if (in_rect(mx, my, ax, ay, aw, ah)) return;
+        }
+    }
     if (g_brt_open && !is_right) {
         int bx,by,bw,bh; brt_popup_rect(&bx,&by,&bw,&bh);
         if (in_rect(mx,my,bx,by,bw,bh)) {
@@ -2779,7 +2986,11 @@ static void handle_click(int mx, int my, int is_right) {
     }
     for (int i = g_zcnt - 1; i >= 0; i--) {
         int app = g_zorder[i]; if (!g_wins[app].open || g_wins[app].minimized) continue;
-        if (in_rect(mx,my,g_wins[app].x,g_wins[app].y,g_wins[app].w,g_wins[app].h)) { wm_focus(app); g_need_redraw=1; handle_window_click(app,mx,my,is_right); return; }
+        KosWin* wn = &g_wins[app];
+        int pad = wn->maximized ? 0 : 6;
+        if (in_rect(mx, my, wn->x - pad, wn->y - pad, wn->w + pad * 2, wn->h + pad * 2)) {
+            wm_focus(app); g_need_redraw = 1; handle_window_click(app, mx, my, is_right); return;
+        }
     }
     if (!is_right) for (int i=0;i<3;i++) if (in_rect(mx,my,10,24+i*94,88,60)) {
         static int last_di = -1;
@@ -2841,7 +3052,7 @@ static void handle_evkey(int code, int shift, int alt, int ctrl) {
     if (code == KEY_LEFTMETA || code == KEY_RIGHTMETA) { g_start_open=!g_start_open; g_vol_open=0; g_brt_open=0; g_need_redraw=1; return; }
 
     int top = wm_top_visible();
-    if (code == KEY_ESC) { if (g_start_open||g_vol_open||g_brt_open){g_start_open=0;g_vol_open=0;g_brt_open=0;} else if (top>=0) wm_close(top); g_need_redraw=1; return; }
+    if (code == KEY_ESC) { pthread_mutex_lock(&g_av_mtx); if (g_av_prompt_open) { g_av_prompt_open=0; pthread_mutex_unlock(&g_av_mtx); g_need_redraw=1; return; } pthread_mutex_unlock(&g_av_mtx); if (g_start_open||g_vol_open||g_brt_open){g_start_open=0;g_vol_open=0;g_brt_open=0;} else if (top>=0) wm_close(top); g_need_redraw=1; return; }
 
     /* Global Bidirectional Ctrl+C / Ctrl+V Clipboard (KOS27 <-> Chromium via xclip!) */
     if (ctrl && code == KEY_C) {
@@ -2880,6 +3091,7 @@ static void handle_evkey(int code, int shift, int alt, int ctrl) {
         else if (top == APP_IE) append_str_capped(g_br_url, sizeof(g_br_url), g_clipboard);
         else if (top == APP_NOTEPAD) { if (!g_note_readonly) { append_str_capped(g_note_buf, sizeof(g_note_buf), g_clipboard); g_note_len = (int)strlen(g_note_buf); } else show_toast("\324\340\351\353 \356\362\352\360\373\362 \362\356\353\374\352\356 \344\353\377 \367\362\345\355\350\377.", 2); }
         else if (top == APP_PPT) append_str_capped(g_ppt.slides[g_ppt.cur].f[g_ppt.edit_f % 5], 76, g_clipboard);
+        else if (top == APP_AV) { pthread_mutex_lock(&g_av_mtx); append_str_capped(g_av_vt_key, sizeof(g_av_vt_key), g_clipboard); pthread_mutex_unlock(&g_av_mtx); }
         play_sound_async("click"); g_need_redraw = 1; }
         return;
     }
@@ -2897,14 +3109,22 @@ static void handle_evkey(int code, int shift, int alt, int ctrl) {
     uint8_t ch = 0;
     if (code < 64) {
         /* VPN & URL fields always prefer ASCII Latin unless user switched */
-        int use_ru = (top == APP_VPN || top == APP_CMD) ? 0 : g_kbd_ru;
+        int use_ru = (top == APP_VPN || top == APP_CMD || top == APP_AV) ? 0 : g_kbd_ru;
         ch = use_ru ? (shift ? EV_RU_S[code] : EV_RU_N[code]) : (shift ? EV_EN_S[code] : EV_EN_N[code]);
     }
     if (!ch) return;
 
 
 
-    if (top == APP_VPN) {
+    if (top == APP_AV) {
+        pthread_mutex_lock(&g_av_mtx);
+        size_t l = strlen(g_av_vt_key);
+        if (ch == '\n') { pthread_mutex_unlock(&g_av_mtx); av_save_vt_key(); return; }
+        else if (ch == '\b' && l > 0) g_av_vt_key[l - 1] = 0;
+        else if (ch >= 32 && l < sizeof(g_av_vt_key) - 2) { g_av_vt_key[l] = (char)ch; g_av_vt_key[l + 1] = 0; }
+        pthread_mutex_unlock(&g_av_mtx);
+        g_need_redraw = 1;
+    } else if (top == APP_VPN) {
         size_t l = strlen(g_vpn_link);
         if (ch == '\n') vpn_start_connect();
         else if (ch == '\b' && l > 0) g_vpn_link[l - 1] = 0;
@@ -2948,6 +3168,7 @@ static void handle_evkey(int code, int shift, int alt, int ctrl) {
             else if (strcmp(g_cmd_in,"boost")==0) gameboost_toggle();
             else if (strcmp(g_cmd_in,"rar")==0 || strcmp(g_cmd_in,"kosrar")==0) open_app(APP_KOSRAR);
             else if (strcmp(g_cmd_in,"diag")==0 || strcmp(g_cmd_in,"check")==0 || strcmp(g_cmd_in,"test")==0) open_app(APP_DIAG);
+            else if (strcmp(g_cmd_in,"av")==0 || strcmp(g_cmd_in,"virus")==0) open_app(APP_AV);
             else if (strcmp(g_cmd_in,"splash")==0) { boot7_play_splash(); g_need_redraw=1; }
             else if (strcmp(g_cmd_in,"setup")==0) {
                 pthread_mutex_lock(&g_s98_disk_mtx);
@@ -3010,6 +3231,19 @@ int main(int argc, char** argv) {
     signal(SIGTERM, kos27_term_signal);
     signal(SIGINT,  kos27_term_signal);
     signal(SIGPIPE, SIG_IGN);
+    if (argc >= 3 && strcmp(argv[1], "--test-av") == 0) {
+        g_headless = 1; fb_init(); wm_init_defaults(); detect_gpu_3d(); battery_poll();
+        open_app(APP_AV);
+        av_start_scan(KOS_DRIVE_C, "USB D: (Flash_32GB)");
+        usleep(90000);
+        pthread_mutex_lock(&g_av_mtx);
+        g_av_prompt_open = 1; g_av_prompt_letter = 'D';
+        strcpy(g_av_prompt_dev, "/dev/sdc1"); strcpy(g_av_prompt_label, "SanDisk_32GB"); g_av_prompt_mb = 30720;
+        pthread_mutex_unlock(&g_av_mtx);
+        render_all();
+        save_ppm(argv[2]);
+        return 0;
+    }
     if (argc >= 3 && strcmp(argv[1], "--test-diag") == 0) {
         g_headless = 1; fb_init(); wm_init_defaults(); detect_gpu_3d(); battery_poll();
         open_app(APP_DIAG);
@@ -3124,7 +3358,13 @@ int main(int argc, char** argv) {
         int setup_wait_aud = (g_in_setup && g_setup_music_want && !g_setup_music_muted && g_setup_music_pid <= 0);
         int timeout_ms = g_x11_mode ? (live_stats ? 3000 : 15000) : (live_stats ? 3000 : 5000);
         if (g_need_redraw) timeout_ms = 8;
-        else if (snake_active) timeout_ms = 25;
+        else if (snake_active) {
+            static const long snk_sp[3] = { 210, 125, 70 };
+            struct timespec st_now; clock_gettime(CLOCK_MONOTONIC, &st_now);
+            long el_ms = (st_now.tv_sec - last_snk.tv_sec)*1000L + (st_now.tv_nsec - last_snk.tv_nsec)/1000000L;
+            long rem_ms = snk_sp[g_snake.spd % 3] - el_ms;
+            timeout_ms = (rem_ms > 1) ? (int)rem_ms : 1;
+        }
         else if (setup_anim) timeout_ms = 90;
         else if (setup_wait_aud) timeout_ms = 250;
         else if (cal_visible) timeout_ms = 500;
@@ -3133,8 +3373,11 @@ int main(int argc, char** argv) {
             time_t wt0 = time(NULL);
             int ms_to_min = (60 - (int)(wt0 % 60)) * 1000 + 50;
             if (ms_to_min < timeout_ms) timeout_ms = ms_to_min;
-            if (g_toast_until > wt0) {
-                int ms_toast = (int)(g_toast_until - wt0 + 1) * 1000;
+            pthread_mutex_lock(&g_toast_mtx);
+            time_t tu = g_toast_until;
+            pthread_mutex_unlock(&g_toast_mtx);
+            if (tu > wt0) {
+                int ms_toast = (int)(tu - wt0 + 1) * 1000;
                 if (ms_toast < timeout_ms) timeout_ms = ms_toast;
             }
         }
@@ -3164,6 +3407,20 @@ int main(int argc, char** argv) {
                     g_cur_x = xev.xmotion.x;
                     g_cur_y = xev.xmotion.y;
                     if (btn_l && g_resize_app >= 0) { wm_apply_resize(g_cur_x, g_cur_y); }
+                    else if (!btn_l && !g_in_setup && !g_start_open) {
+                        int hmask = 0;
+                        for (int zi = g_zcnt - 1; zi >= 0; zi--) {
+                            int za = g_zorder[zi];
+                            if (!g_wins[za].open || g_wins[za].minimized) continue;
+                            KosWin* zwn = &g_wins[za];
+                            int pad = zwn->maximized ? 0 : 6;
+                            if (in_rect(g_cur_x, g_cur_y, zwn->x - pad, zwn->y - pad, zwn->w + pad*2, zwn->h + pad*2)) {
+                                if (!zwn->maximized) hmask = hit_resize_zone(g_cur_x, g_cur_y, zwn->x, zwn->y, zwn->w, zwn->h);
+                                break;
+                            }
+                        }
+                        x11_set_cursor_for_mask(hmask);
+                    }
                     else if (btn_l && g_drag_app >= 0) {
                         g_wins[g_drag_app].x = g_cur_x - g_drag_ox;
                         g_wins[g_drag_app].y = g_cur_y - g_drag_oy;
@@ -3330,6 +3587,7 @@ int main(int argc, char** argv) {
         if (now.tv_sec - last_rescan.tv_sec >= 5) {
             last_rescan = now;
             if (!g_x11_mode) input_rescan_new();
+            if (!g_in_setup && !g_headless) ext_drives_scan();
             if (g_med_pid > 0 && waitpid(g_med_pid, NULL, WNOHANG) > 0) { g_med_pid = -1; g_med_playing = 0; g_need_redraw = 1; }
         }
         /* Smart telemetry tick: 3s when TaskMgr/Battery open, 15s when idle; only redraw if values changed! */

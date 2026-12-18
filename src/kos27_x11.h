@@ -7,25 +7,29 @@
 #include <X11/Xatom.h>
 #include <X11/Xutil.h>
 #include <X11/XKBlib.h>
+#include <X11/cursorfont.h>
 #include <X11/extensions/XShm.h>
 
-static int             g_x11_mode      = 0;
-static Display*        g_x11_dpy       = NULL;
-static int             g_x11_scr       = 0;
-static Window          g_x11_win       = 0;
-static Window          g_x11_ov_win    = 0;
-static int             g_x11_ov_active = 0;
-static GC              g_x11_gc        = NULL;
-static GC              g_x11_ov_gc     = NULL;
-static XImage*         g_x11_img       = NULL;
-static int             g_x11_shm_ok    = 0;
+static int             g_x11_mode        = 0;
+static Display*        g_x11_dpy         = NULL;
+static int             g_x11_scr         = 0;
+static Window          g_x11_win         = 0;
+static Window          g_x11_ov_win      = 0;
+static int             g_x11_ov_active   = 0;
+static GC              g_x11_gc          = NULL;
+static GC              g_x11_ov_gc       = NULL;
+static XImage*         g_x11_img         = NULL;
+static int             g_x11_shm_ok      = 0;
+static int             g_x11_shm_pending = 0;
 static XShmSegmentInfo g_x11_shminfo;
-static uint32_t*       g_x11_shm_buf   = NULL;
-static size_t          g_x11_shm_px    = 0;
-static uint32_t*       g_x11_tintbuf   = NULL;
-static size_t          g_x11_tintcap   = 0;
-static int             g_x11_has_xkb   = 0;
-static volatile int    g_x11_err_flag  = 0;
+static uint32_t*       g_x11_shm_buf     = NULL;
+static size_t          g_x11_shm_px      = 0;
+static uint32_t*       g_x11_tintbuf     = NULL;
+static size_t          g_x11_tintcap     = 0;
+static int             g_x11_has_xkb     = 0;
+static volatile int    g_x11_err_flag    = 0;
+static Cursor          g_x11_cursors[7];
+static int             g_x11_cur_shape   = 0;
 
 static int kos27_x11_err_handler(Display* d, XErrorEvent* ev) {
     (void)d;
@@ -37,15 +41,39 @@ static int kos27_x11_err_handler(Display* d, XErrorEvent* ev) {
     return 0;
 }
 
+/* Sets cursor shape on desktop window: mask bits 1=R, 2=B, 4=L, 8=T */
+static void x11_set_cursor_for_mask(int mask) {
+    if (!g_x11_mode || !g_x11_dpy || !g_x11_win) return;
+    int idx = 0;
+    if      ((mask & (1 | 2)) == (1 | 2)) idx = 3; /* BR corner */
+    else if ((mask & (4 | 8)) == (4 | 8)) idx = 4; /* TL corner */
+    else if ((mask & (1 | 8)) == (1 | 8)) idx = 5; /* TR corner */
+    else if ((mask & (4 | 2)) == (4 | 2)) idx = 6; /* BL corner */
+    else if (mask & (1 | 4))              idx = 1; /* H resize */
+    else if (mask & (2 | 8))              idx = 2; /* V resize */
+    if (idx == g_x11_cur_shape) return;
+    g_x11_cur_shape = idx;
+    if (g_x11_cursors[idx]) {
+        XDefineCursor(g_x11_dpy, g_x11_win, g_x11_cursors[idx]);
+        XFlush(g_x11_dpy);
+    }
+}
+
 static void x11_destroy_image(void) {
     if (g_x11_shm_ok && g_x11_dpy) {
         XShmDetach(g_x11_dpy, &g_x11_shminfo);
         XSync(g_x11_dpy, False);
-        if (g_x11_img) { XDestroyImage(g_x11_img); g_x11_img = NULL; }
+        if (g_x11_img) {
+            /* CRITICAL: clear data pointer so XDestroyImage NEVER calls free() on shmat() memory! */
+            g_x11_img->data = NULL;
+            XDestroyImage(g_x11_img);
+            g_x11_img = NULL;
+        }
         if (g_x11_shminfo.shmaddr && g_x11_shminfo.shmaddr != (char*)-1) {
             shmdt(g_x11_shminfo.shmaddr);
         }
         g_x11_shm_ok = 0;
+        g_x11_shm_pending = 0;
         g_x11_shm_buf = NULL;
         g_x11_shm_px = 0;
         memset(&g_x11_shminfo, 0, sizeof(g_x11_shminfo));
@@ -64,7 +92,6 @@ static void x11_recreate_image(void) {
     Visual* vis = DefaultVisual(g_x11_dpy, g_x11_scr);
     int depth   = DefaultDepth(g_x11_dpy, g_x11_scr);
 
-    /* Prefer zero-copy MIT-SHM shared memory on Intel Broadwell Xorg! */
     if (XShmQueryExtension(g_x11_dpy)) {
         memset(&g_x11_shminfo, 0, sizeof(g_x11_shminfo));
         XImage* simg = XShmCreateImage(g_x11_dpy, vis, (unsigned int)depth, ZPixmap, NULL,
@@ -82,13 +109,13 @@ static void x11_recreate_image(void) {
                     g_x11_err_flag = 0;
                     Bool attached = XShmAttach(g_x11_dpy, &g_x11_shminfo);
                     XSync(g_x11_dpy, False);
-                    /* Mark IPC_RMID immediately so kernel auto-frees SHM even on SIGKILL! */
                     shmctl(shmid, IPC_RMID, NULL);
                     if (attached && !g_x11_err_flag && simg->bytes_per_line == g_scr_w * 4) {
                         g_x11_img = simg;
                         g_x11_shm_buf = (uint32_t*)addr;
                         g_x11_shm_px = (size_t)g_scr_w * (size_t)g_scr_h;
                         g_x11_shm_ok = 1;
+                        g_x11_shm_pending = 0;
                         return;
                     }
                     if (attached) { XShmDetach(g_x11_dpy, &g_x11_shminfo); XSync(g_x11_dpy, False); }
@@ -102,7 +129,6 @@ static void x11_recreate_image(void) {
         }
     }
 
-    /* Clean fallback to standard XCreateImage / XPutImage */
     g_x11_img = XCreateImage(g_x11_dpy, vis, (unsigned int)depth, ZPixmap, 0,
                              (char*)g_backbuf, (unsigned int)g_scr_w, (unsigned int)g_scr_h,
                              32, g_scr_w * 4);
@@ -203,6 +229,17 @@ static int x11_init_desktop(void) {
     XStoreName(g_x11_dpy, g_x11_win, "KOS27 Desktop");
     g_x11_gc = XCreateGC(g_x11_dpy, g_x11_win, 0, NULL);
 
+    /* Create native resize arrow cursors so KOS27 windows feel identical to Openbox/Windows! */
+    g_x11_cursors[0] = XCreateFontCursor(g_x11_dpy, XC_left_ptr);
+    g_x11_cursors[1] = XCreateFontCursor(g_x11_dpy, XC_sb_h_double_arrow);
+    g_x11_cursors[2] = XCreateFontCursor(g_x11_dpy, XC_sb_v_double_arrow);
+    g_x11_cursors[3] = XCreateFontCursor(g_x11_dpy, XC_bottom_right_corner);
+    g_x11_cursors[4] = XCreateFontCursor(g_x11_dpy, XC_top_left_corner);
+    g_x11_cursors[5] = XCreateFontCursor(g_x11_dpy, XC_top_right_corner);
+    g_x11_cursors[6] = XCreateFontCursor(g_x11_dpy, XC_bottom_left_corner);
+    g_x11_cur_shape = 0;
+    if (g_x11_cursors[0]) XDefineCursor(g_x11_dpy, g_x11_win, g_x11_cursors[0]);
+
     XSetWindowAttributes ova;
     memset(&ova, 0, sizeof(ova));
     ova.background_pixel = BlackPixel(g_x11_dpy, g_x11_scr);
@@ -229,6 +266,9 @@ static void x11_close_desktop(void) {
     if (!g_x11_dpy) return;
     if (g_x11_ov_active) XUngrabKeyboard(g_x11_dpy, CurrentTime);
     x11_destroy_image();
+    for (int i = 0; i < 7; i++) {
+        if (g_x11_cursors[i]) { XFreeCursor(g_x11_dpy, g_x11_cursors[i]); g_x11_cursors[i] = 0; }
+    }
     if (g_x11_ov_gc)  { XFreeGC(g_x11_dpy, g_x11_ov_gc); g_x11_ov_gc = NULL; }
     if (g_x11_ov_win) { XDestroyWindow(g_x11_dpy, g_x11_ov_win); g_x11_ov_win = 0; }
     if (g_x11_gc)     { XFreeGC(g_x11_dpy, g_x11_gc); g_x11_gc = NULL; }
@@ -258,8 +298,12 @@ static void x11_blit_rect(int rx, int ry, int rw, int rh) {
     uint32_t gm_k = (uint32_t)(((g_night_light ? (sw_dim * 90) / 100 : sw_dim) * 256) / 100);
     uint32_t bm_k = (uint32_t)(((g_night_light ? (sw_dim * 68) / 100 : sw_dim) * 256) / 100);
 
-    /* FAST ZERO-COPY MIT-SHM PATH (Intel Broadwell AVX2 vectorized copy/tint!) */
-    if (g_x11_shm_ok && g_x11_shm_buf) {
+    /* FAST ZERO-COPY MIT-SHM PATH (sync BEFORE overwrite so Xorg blits asynchronously!) */
+    if (g_x11_shm_ok && g_x11_shm_buf && g_x11_shm_px >= (size_t)g_scr_w * (size_t)g_scr_h) {
+        if (g_x11_shm_pending) {
+            XSync(g_x11_dpy, False);
+            g_x11_shm_pending = 0;
+        }
         if (!need_tint) {
             if (rx == 0 && rw == g_scr_w) {
                 memcpy(g_x11_shm_buf + (size_t)ry * (size_t)g_scr_w,
@@ -287,7 +331,8 @@ static void x11_blit_rect(int rx, int ry, int rw, int rh) {
             }
         }
         XShmPutImage(g_x11_dpy, dst_win, dst_gc, g_x11_img, rx, ry, rx, ry, (unsigned int)rw, (unsigned int)rh, False);
-        XSync(g_x11_dpy, False);
+        XFlush(g_x11_dpy);
+        g_x11_shm_pending = 1;
         return;
     }
 
@@ -357,6 +402,7 @@ static void x11_raise_fullscreen_overlay(int enable) {
         } else {
             XRaiseWindow(g_x11_dpy, g_x11_ov_win);
         }
+        XSetInputFocus(g_x11_dpy, g_x11_ov_win, RevertToParent, CurrentTime);
         XFlush(g_x11_dpy);
     } else {
         if (g_x11_ov_active) {
@@ -364,7 +410,10 @@ static void x11_raise_fullscreen_overlay(int enable) {
             XUnmapWindow(g_x11_dpy, g_x11_ov_win);
             g_x11_ov_active = 0;
         }
-        if (g_x11_win) XLowerWindow(g_x11_dpy, g_x11_win);
+        if (g_x11_win) {
+            XLowerWindow(g_x11_dpy, g_x11_win);
+            XSetInputFocus(g_x11_dpy, g_x11_win, RevertToPointerRoot, CurrentTime);
+        }
         g_fb_full_dirty = 1;
         XFlush(g_x11_dpy);
     }

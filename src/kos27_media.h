@@ -204,15 +204,15 @@ static void take_screenshot_bmp(void) {
 }
 
 /* Live Microphone Meter + Recorder (Zero orphan processes, zero EOF spin, smart delta-redraw!) */
-static volatile pid_t g_mic_mon_pid = -1;
+static _Atomic pid_t g_mic_mon_pid = -1;
 static void* mic_meter_thread(void* arg) {
     (void)arg; if (g_headless) { g_mic_level = 42; return NULL; }
     int pfd[2];
-    if (pipe(pfd) != 0) { g_mic_monitor = 0; return NULL; }
+    if (pipe2(pfd, O_CLOEXEC) != 0) { g_mic_monitor = 0; return NULL; }
     pid_t pid = fork();
     if (pid == 0) {
         close(pfd[0]); dup2(pfd[1], 1); close(pfd[1]);
-        int dn = open("/dev/null", O_RDWR); if (dn >= 0) { dup2(dn, 0); dup2(dn, 2); close(dn); }
+        int dn = open("/dev/null", O_RDWR | O_CLOEXEC); if (dn >= 0) { dup2(dn, 0); dup2(dn, 2); close(dn); }
         execlp("arecord", "arecord", "-q", "-f", "S16_LE", "-r", "16000", "-c", "1", "-t", "raw", (char*)NULL);
         _exit(127);
     }
@@ -275,7 +275,7 @@ static void mic_toggle_record(void) {
     } while (access(full, F_OK) == 0 && g_voice_seq < 999);
     if (!g_headless) {
         pid_t pid = fork();
-        if (pid == 0) { int dn = open("/dev/null", O_RDWR); if (dn>=0){dup2(dn,0);dup2(dn,1);dup2(dn,2);close(dn);} execlp("arecord","arecord","-q","-f","cd","-t","wav",full,(char*)NULL); _exit(127); }
+        if (pid == 0) { int dn = open("/dev/null", O_RDWR | O_CLOEXEC); if (dn>=0){dup2(dn,0);dup2(dn,1);dup2(dn,2);close(dn);} execlp("arecord","arecord","-q","-f","cd","-t","wav",full,(char*)NULL); _exit(127); }
         if (pid < 0) { strcpy(g_mic_status, "\316\370\350\341\352\340 \347\340\357\363\361\352\340 \347\340\357\350\361\350 \354\350\352\360\356\364\356\355\340."); play_sound_async("error"); return; }
         g_mic_rec_pid = pid;
     }
@@ -342,7 +342,7 @@ static int imgv_load_any_path(const char* full_path, const char* display_name) {
     unlink(tmp_bmp);
     pid_t pid = fork();
     if (pid == 0) {
-        int dn = open("/dev/null", O_RDWR); if (dn >= 0) { dup2(dn,0); dup2(dn,1); dup2(dn,2); close(dn); }
+        int dn = open("/dev/null", O_RDWR | O_CLOEXEC); if (dn >= 0) { dup2(dn,0); dup2(dn,1); dup2(dn,2); close(dn); }
         execlp("python3", "python3", "/usr/local/bin/kos27-img2rgb.py", full_path, tmp_bmp, (char*)NULL);
         _exit(127);
     } else if (pid > 0) {

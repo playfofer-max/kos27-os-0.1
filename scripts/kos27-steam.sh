@@ -2,7 +2,7 @@
 # Launches Steam (with Proton / Half-Life 2 / 3D OpenGL & Vulkan) as non-root user `kosuser` and returns to KOS27.
 export XDG_RUNTIME_DIR=/tmp/runtime-kos27
 export PULSE_RUNTIME_PATH=/tmp/runtime-kos27/pulse
-if [ "$(cat /tmp/kos27_audio_backend 2>/dev/null)" = "pulse" ]; then export PULSE_SERVER=tcp:127.0.0.1; else unset PULSE_SERVER; fi
+unset PULSE_SERVER 2>/dev/null || true
 /usr/local/bin/kos27-xorg-prep.sh 2>/dev/null || true
 chmod 666 /dev/dri/card* /dev/dri/renderD* 2>/dev/null || true
 

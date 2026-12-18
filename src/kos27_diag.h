@@ -53,11 +53,11 @@ static void* diag_run_thread(void* varg) {
         if (do_fix) snprintf(fix_note, sizeof(fix_note), "audio, rfkill, cache");
     } else if (tmp) {
         int pfd[2];
-        if (pipe(pfd) == 0) {
+        if (pipe2(pfd, O_CLOEXEC) == 0) {
             pid_t pid = fork();
             if (pid == 0) {
                 close(pfd[0]); dup2(pfd[1], 1); close(pfd[1]);
-                int dn = open("/dev/null", O_WRONLY); if (dn >= 0) { dup2(dn, 2); close(dn); }
+                int dn = open("/dev/null", O_WRONLY | O_CLOEXEC); if (dn >= 0) { dup2(dn, 2); close(dn); }
                 if (do_fix) execl("/usr/local/bin/kos27-check.sh", "kos27-check.sh", "--pipe", "--fix", (char*)NULL);
                 else        execl("/usr/local/bin/kos27-check.sh", "kos27-check.sh", "--pipe", (char*)NULL);
                 _exit(127);
@@ -162,7 +162,7 @@ static void* diag_save_thread(void* arg) {
     } else {
         pid_t pid = fork();
         if (pid == 0) {
-            int dn = open("/dev/null", O_RDWR);
+            int dn = open("/dev/null", O_RDWR | O_CLOEXEC);
             if (dn >= 0) { dup2(dn, 0); dup2(dn, 1); dup2(dn, 2); close(dn); }
             execl("/usr/local/bin/kos27-check.sh", "kos27-check.sh", "--save",
                   "/var/lib/kos27/drive_c/Diag_Report.txt", (char*)NULL);

@@ -85,7 +85,7 @@ static void bsod_render_screen(const char* stop_hex, const char* stop_name, cons
     /* Fill classic BSOD blue background */
     fill_rect(0, 0, g_scr_w, g_scr_h, BSOD_BG);
     fill_rect(0, 0, g_scr_w, 34, BSOD_TOP);
-    draw_text_bold(24, 9, "KOS27 v18.6  -  CRITICAL SYSTEM ERROR (BSOD)", C_WHITE, 0);
+    draw_text_bold(24, 9, "KOS27 v18.9  -  CRITICAL SYSTEM ERROR (BSOD)", C_WHITE, 0);
 
     int mx = g_scr_w >= 1100 ? (g_scr_w - 920) / 2 : 36;
     if (mx < 24) mx = 24;
@@ -207,7 +207,7 @@ static void bsod_show_and_wait(const char* stop_hex, const char* stop_name, cons
                 if (elapsed_ms < 450L) continue;
                 if (evc == KEY_ENTER || evc == KEY_KPENTER || evc == KEY_R) { _exit(1); }
                 if (evc == KEY_B || evc == KEY_P) {
-                    int pf = open("/tmp/kos27_power_exit", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+                    int pf = open("/tmp/kos27_power_exit", O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
                     if (pf >= 0) close(pf);
                     sync();
                     reboot(evc == KEY_B ? RB_AUTOBOOT : RB_POWER_OFF);

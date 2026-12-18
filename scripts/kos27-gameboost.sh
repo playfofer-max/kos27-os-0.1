@@ -1,5 +1,5 @@
 #!/bin/sh
-# KOS27 v18.6 Game Boost — Precision Intel Core i5-5200U (Broadwell-U 2.7 GHz) + HD 5500 (900 MHz) Tuning
+# KOS27 v18.9 Game Boost — Precision Intel Core i5-5200U (Broadwell-U 2.7 GHz) + HD 5500 (900 MHz) Tuning
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 CMD="${1:-status}"
@@ -74,7 +74,7 @@ if [ "${CMD}" = "off" ]; then
         ORIG_MHZ=$(cat "${GPU_ORIG}" 2>/dev/null || true)
         [ -n "${ORIG_MHZ}" ] && echo "${ORIG_MHZ}" > /sys/class/drm/card0/gt_min_freq_mhz 2>/dev/null || true
     fi
-    set_sata_alpm "med_power_with_dipm"
+    set_sata_alpm "max_performance"
     echo 10 > /proc/sys/vm/swappiness 2>/dev/null || true
     rm -f "${FLAG}" 2>/dev/null || true
     echo "OFF|$(read_cpu_mhz)|$(read_cpu_gov)"

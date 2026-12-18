@@ -122,6 +122,7 @@ def parse_link(raw_link: str):
                 out["transport"]["headers"] = {"Host": data["host"]}
         elif net == "grpc":
             out["transport"] = {"type": "grpc", "service_name": data.get("path") or ""}
+        if not host or not (1 <= int(port) <= 65535): raise ValueError("Неверный адрес или порт VMess")
         return out, "VMess", host, port
 
     if link.startswith("ss://"):
@@ -142,6 +143,7 @@ def parse_link(raw_link: str):
             host, port_s = hp.rsplit(":", 1)
         port = int(port_s)
         out = {"type": "shadowsocks", "tag": "proxy", "server": host, "server_port": port, "method": method, "password": pwd}
+        if not host or not (1 <= int(port) <= 65535): raise ValueError("Неверный адрес или порт Shadowsocks")
         return out, "Shadowsocks", host, port
 
     if link.startswith("hysteria2://") or link.startswith("hy2://"):

@@ -4,7 +4,7 @@ URL="${1:-https://www.youtube.com}"
 export HOME=/var/lib/kos27
 export XDG_RUNTIME_DIR=/tmp/runtime-kos27
 export PULSE_RUNTIME_PATH=/tmp/runtime-kos27/pulse
-if [ "$(cat /tmp/kos27_audio_backend 2>/dev/null)" = "pulse" ]; then export PULSE_SERVER=tcp:127.0.0.1; else unset PULSE_SERVER; fi
+unset PULSE_SERVER 2>/dev/null || true
 mkdir -p "${XDG_RUNTIME_DIR}" /var/lib/kos27/browser_profile
 /usr/local/bin/kos27-xorg-prep.sh 2>/dev/null || true
 

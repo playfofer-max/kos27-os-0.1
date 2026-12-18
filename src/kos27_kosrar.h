@@ -96,7 +96,7 @@ static char g_rar_open_ready_name[64]  = "";
 static int run_archive_cmd(char* const argv[], char* out, size_t out_n) {
     out[0] = 0;
     int pfd[2];
-    if (pipe(pfd) != 0) return -1;
+    if (pipe2(pfd, O_CLOEXEC) != 0) return -1;
     pid_t pid = fork();
     if (pid == 0) {
         close(pfd[0]); dup2(pfd[1], 1); dup2(pfd[1], 2); close(pfd[1]);
@@ -128,11 +128,11 @@ static void* kosrar_list_thread(void* varg) {
     int cnt = 0;
     if (tmp && !g_headless) {
         int pfd[2];
-        if (pipe(pfd) == 0) {
+        if (pipe2(pfd, O_CLOEXEC) == 0) {
             pid_t pid = fork();
             if (pid == 0) {
                 close(pfd[0]); dup2(pfd[1], 1); close(pfd[1]);
-                int dn = open("/dev/null", O_WRONLY); if (dn >= 0) { dup2(dn, 2); close(dn); }
+                int dn = open("/dev/null", O_WRONLY | O_CLOEXEC); if (dn >= 0) { dup2(dn, 2); close(dn); }
                 execl("/usr/local/bin/kos27-archive.sh", "kos27-archive.sh", "list", path, (char*)NULL);
                 _exit(127);
             } else if (pid > 0) {

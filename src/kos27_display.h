@@ -17,7 +17,7 @@ static int  g_disp_busy     = 0;
 static int  g_disp_mode     = 0; /* 0=auto, 1=external, 2=mirror, 3=laptop */
 static int  g_disp_res      = 0; /* 0=auto, 1=1280x720, 2=1600x900, 3=1920x1080, 4=2560x1440, 5=3840x2160 */
 static int  g_disp_audio    = 0; /* 0=pch, 1=hdmi */
-static char g_disp_status[96] = "\317\356\344\352\353\376\367\350\362\345 \354\356\355\350\362\356\360/\322\302 \357\356 HDMI \350\353\350 VGA \350 \355\340\346\354\350\362\345 \253\317\360\350\354\345\355\350\362\374\273.";
+static char g_disp_status[96] = "\302\373\341\345\360\350\362\345 \360\340\347\360\345\370\345\355\350\345 (1600x900 / Full HD / 2K) \350 \355\340\346\354\350\362\345 \253\317\360\350\354\345\355\350\362\374\273.";
 
 static const char* DISP_MODE_KEYS[4]   = { "auto", "external", "mirror", "laptop" };
 static const char* DISP_MODE_LABELS[4] = {
@@ -27,9 +27,14 @@ static const char* DISP_MODE_LABELS[4] = {
     "\322\356\353\374\352\356 \355\356\363\362\341\363\352"
 };
 
-static const char* DISP_RES_KEYS[6]   = { "auto", "1280x720", "1600x900", "1920x1080", "2560x1440", "3840x2160" };
+static const char* DISP_RES_KEYS[6]   = { "auto", "1600x900", "1920x1080", "2560x1440", "3840x2160", "1280x720" };
 static const char* DISP_RES_LABELS[6] = {
-    "\300\342\362\356 (\314\340\352\361.)", "1280x720 (HD)", "1600x900", "1920x1080 (FHD)", "2560x1440 (2K)", "3840x2160 (4K)"
+    "\320\356\344\355\356\345 1366x768 (1:1)",
+    "1600x900 (HD+ \327\270\362\352\356)",
+    "1920x1080 (Full HD)",
+    "2560x1440 (2K QHD)",
+    "3840x2160 (4K UHD)",
+    "1280x720 (HD \310\343\360\373)"
 };
 
 static void disp_load_cfg(void) {
@@ -94,14 +99,14 @@ static void disp_scan_ports(void) {
 }
 
 typedef struct { int mode, res, audio; } DispApplyArgs;
-static volatile int g_disp_need_fb_recheck = 0;
+static _Atomic int g_disp_need_fb_recheck = 0;
 
 static void* disp_apply_thread(void* varg) {
     DispApplyArgs* a = (DispApplyArgs*)varg;
     char out[128] = "OK";
     if (!g_headless) {
         int pfd[2];
-        if (pipe(pfd) == 0) {
+        if (pipe2(pfd, O_CLOEXEC) == 0) {
             pid_t pid = fork();
             if (pid == 0) {
                 close(pfd[0]); dup2(pfd[1], 1); dup2(pfd[1], 2); close(pfd[1]);
@@ -136,7 +141,7 @@ static void* disp_apply_thread(void* varg) {
     if (!g_headless && g_x11_mode) {
         pid_t xpid = fork();
         if (xpid == 0) {
-            int dn = open("/dev/null", O_RDWR);
+            int dn = open("/dev/null", O_RDWR | O_CLOEXEC);
             if (dn >= 0) { dup2(dn, 0); dup2(dn, 1); dup2(dn, 2); close(dn); }
             execl("/usr/local/bin/kos27-display.sh", "kos27-display.sh", "apply-xrandr", (char*)NULL);
             _exit(127);

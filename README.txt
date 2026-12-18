@@ -1,3 +1,72 @@
+KOS27 v18.9 (Full Seagate Momentus Thin 500GB ST500LT012-1DG142 Advanced Format 4K Optimization Edition)
+========================================================================================================
+
+Что добавлено и оптимизировано в KOS27 v18.9 специально под жёсткий диск Seagate Momentus Thin 500GB (ST500LT012-1DG142, AF 4K, 5400 RPM):
+1. УСТРАНЕНИЕ ЩЕЛЧКОВ, МИКРОФРИЗОВ И ПАДЕНИЙ SATA-ЛИНКА (`scripts/kos27-hdd-tune.sh`, udev, system-sleep, GRUB):
+   - В параметры ядра GRUB добавлен `ahci.mobile_lpm_policy=1` (`max_performance`) — исключает ранние сбои SATA COMRESET
+     на Broadwell AHCI + ST500LT012 ещё до старта системы; в Safe-пункт добавлен `libata.force=noncq` на случай сбоя NCQ.
+   - `kos27-hdd-tune.sh` включает планировщик `bfq` (фоновая запись не тормозит интерфейс и звук), буфер чтения `read_ahead_kb=1024`,
+     очередь `nr_requests=64` и `hdparm -B 254 -S 0 -W 1 -A 1` (отключает агрессивную парковку головок Seagate, убирает щелчки
+     и задержки раскрутки, сохраняет кэш записи и опережающее чтение).
+   - Добавлены udev-правило (`/etc/udev/rules.d/69-kos27-hdd.rules`) и хук пробуждения (`/lib/systemd/system-sleep/kos27-hdd-resume`),
+     потому что Seagate ST500LT012 сбрасывает APM в агрессивный режим после каждого выхода из сна S3!
+2. СТРОГОЕ ВЫРАВНИВАНИЕ ПОД ADVANCED FORMAT 4K (AF) И БЕЗОПАСНЫЙ EXT4 (`scripts/kos27-install-disk.sh`, `build_kos27_img.sh`):
+   - Разметка `parted -s -a optimal` (2MiB..130MiB..100%) строго кратна физическим секторам 4096 байт (устраняет 2x замедление RMW).
+   - Форматирование `mkfs.ext4 -b 4096 -m 1 -O dir_index,extent,sparse_super,has_journal`, опции `noatime,nodiratime,commit=30,data=ordered`.
+   - Настройки sysctl под 12 ГБ ОЗУ + 5400 RPM: `vm.vfs_cache_pressure=50`, `vm.dirty_background_ratio=5`, `vm.dirty_ratio=20`
+     (каталоги дольше держатся в ОЗУ, а сброс грязных страниц идёт плавно без 10-секундных зависаний).
+3. РЕАЛЬНЫЙ МОНИТОРИНГ ЗДОРОВЬЯ SMART ДЛЯ SEAGATE (`smartmontools` + `scripts/kos27-check.sh`):
+   - В «Проверке системы (Diag)» добавлен 17-й узел `HDD SMART и 4K (AF)`: проверка статуса SMART, температуры (порог 50°C WARN / 55°C FAIL
+     при пределе ST500LT012 в 60°C) и реальных дефектов (ID 5 Reallocated, ID 197 Pending, ID 198 Uncorrectable) без ложных тревог
+     на закодированные счётчики Seagate (`Raw_Read_Error_Rate` / `Seek_Error_Rate`).
+
+KOS27 v18.8 (Laptop Screen Super-Resolution 1600x900 / Full HD / 2K / 4K + USB VirusTotal Antivirus + Broadwell)
+=================================================================================================================
+
+Что добавлено в KOS27 v18.8:
+- ПОВЫШЕННОЕ РАЗРЕШЕНИЕ НА ЭКРАНЕ НОУТБУКА (`scripts/kos27-display.sh`, `src/kos27_display.h`, `src/kos27_shell.c`, `scripts/kos27-xapp.sh`):
+  - В окне «Экран (HDMI / VGA)» (также доступно из Настроек -> «Экран / Разреш.» или по Ctrl+Shift+D / Fn+F4)
+    теперь можно повышать разрешение прямо на встроенном экране ноутбука (`eDP-1`) через GPU-масштабирование
+    Intel HD 5500 (`xrandr --scale-from ... --filter bilinear --panning ...`):
+      * Родное 1366x768 (1:1) — максимальная резкость шрифтов
+      * 1600x900 (HD+ Чётко) — оптимальный баланс чёткости и рабочего пространства
+      * 1920x1080 (Full HD) — полный Full HD рабочий стол и суперсэмплинг 3D
+      * 2560x1440 (2K QHD) / 3840x2160 (4K UHD) / 1280x720 (HD Игры)
+  - Добавлен параметр `--panning` (исправляет ограничение курсора в Xorg при масштабировании) и сброс `--scale 1x1 --panning 0x0`
+    при возврате к родному разрешению. Настройка сохраняется в `/var/lib/kos27/display.conf` и применяется при загрузке.
+  - `kos27-xapp.sh` теперь определяет текущее виртуальное разрешение (`Screen 0 current W x H`), чтобы окна Chromium,
+    mpv и 3D-теста правильно центрировались в режимах 1600x900 / 1920x1080 / 2K / 4K.
+
+KOS27 v18.7 (USB Antivirus + VirusTotal Guard, Fixed HDD Detection, Zero-Lag Setup, 4-Side Window Resize, 4x Audited)
+=====================================================================================================================
+
+Что нового и исправлено в KOS27 v18.7:
+1. ВСТРОЕННЫЙ АНТИВИРУС С АВТОПРОВЕРКОЙ ФЛЕШЕК ЧЕРЕЗ VIRUSTOTAL И КНОПКОЙ «ПРОПУСТИТЬ» (`src/kos27_av.h`, `scripts/kos27-av.py`):
+   - При подключении новой USB-флешки автоматически появляется окно «KOS27 Антивирус — Подключена USB-флешка»
+     с кнопками «Проверить (VirusTotal)», «Пропустить» и «Открыть».
+   - Сканер вычисляет SHA-256 исполняемых/рисковых файлов, проверяет локальные угрозы (EICAR, autorun.inf, двойные
+     расширения `.pdf.exe`, скрытые `.exe`, дроппер-скрипты) и запрашивает базу VirusTotal API v3 (если сохранён
+     бесплатный ключ в C:\vt_api_key.txt или вставлен по Ctrl+V).
+   - Даже без API-ключа можно нажать «Открыть в VT», чтобы сразу открыть отчёт VirusTotal по SHA-256 в Chromium,
+     а любую угрозу — изолировать в карантин (`chmod 000`) в один клик. Любую проверку можно отменить кнопкой «Пропустить».
+2. ИСПРАВЛЕНО ОПРЕДЕЛЕНИЕ ЖЁСТКОГО ДИСКА И РЕАЛЬНАЯ УСТАНОВКА НА HDD (`kos27-init.sh`, `kos27-install-disk.sh`, `kos27-disks.sh`, `build_kos27_img.sh`):
+   - Полностью убран `med_power_with_dipm` из `kos27-init.sh` и `kos27-gameboost.sh` (ронял SATA-линк 2.5" HDD на ProBook).
+   - В `initramfs` и загрузку добавлены `ahci`, `libahci`, `sd_mod`, `ata_piix`, `ata_generic`, `nvme`, `fuse`.
+   - Поиск дисков в установке переписан напрямую по `/sys/block/*` (1 мс, без `python3`/`lsblk`).
+   - В `rsync -aAX` добавлено `--exclude='/boot/efi'` и `--exclude='/boot/efi/*'` (исключён сбой `rsync` rc=23 на FAT32!).
+   - В `kos27-disks.sh` добавлен резерв `mount -t ntfs3 -o ro` для Windows-дисков с включённым Fast Startup.
+3. УБРАНЫ ЗАВИСАНИЯ УСТАНОВЩИКА И ЛАГИ МУЗЫКИ:
+   - `kos27-autoresize.sh` и `powersave` отложены до завершения установки (больше не забивают USB-флешку во время Setup).
+   - `setup_music.m4a` и все 7 WAV кэшируются в RAM (`/tmp/kos27_sounds/`), буфер ALSA `dmix` увеличен до `16384`,
+     градиентный фон `setup98_render()` закэширован в RAM, `mpv` запускается с `--cache=yes --audio-buffer=0.5`.
+4. РАБОТАЮЩЕЕ ИЗМЕНЕНИЕ РАЗМЕРА ВСЕХ ОКОН KOS27 (КАК В OPENBOX/WINDOWS):
+   - Захват по всем 4 сторонам и 4 углам с внешним запасом 6 px + смена X11-курсора на стрелки (`↔`, `↕`, `↘`, `↙`, `↖`, `↗`).
+5. ИСПРАВЛЕНА ЛОЖНАЯ ОШИБКА ЗВУКА В DIAG И ВСЕ КРИТИЧЕСКИЕ НАХОДКИ АУДИТА:
+   - Исправлен критический баг `XShm` (`g_x11_img->data = NULL` перед `XDestroyImage`), асинхронный `XSync` перед записью SHM,
+     `XSetInputFocus` для оверлея, 10× `pipe2(..., O_CLOEXEC)`, `env -u PULSE_SERVER` вместо `unsetenv` после `fork()`,
+     исправлен `locale-gen` в Debian Bookworm, снята жёсткая привязка `PULSE_SERVER=tcp:127.0.0.1` для root-скриптов,
+     устранена гонка `g_toast_until` и уменьшены стековые буферы в `browser_fetch_thread` и `fm_paste_here`.
+
 KOS27 v18.6 (Intel Core i5-5200U Broadwell-U & Intel HD Graphics 5500 Ultra-Optimized Edition)
 ==============================================================================================
 

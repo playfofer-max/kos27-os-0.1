@@ -1,10 +1,10 @@
 #!/bin/sh
-# KOS27 v18.5 Display Manager — HDMI & VGA High-Resolution (1080p / 2K / 4K) + HDMI Audio
+# KOS27 v18.9 Display Manager — HDMI & VGA High-Resolution (1080p / 2K / 4K) + HDMI Audio
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export HOME=/var/lib/kos27
 export XDG_RUNTIME_DIR=/tmp/runtime-kos27
 export PULSE_RUNTIME_PATH=/tmp/runtime-kos27/pulse
-if [ "$(cat /tmp/kos27_audio_backend 2>/dev/null)" = "pulse" ]; then export PULSE_SERVER=tcp:127.0.0.1; else unset PULSE_SERVER; fi
+unset PULSE_SERVER 2>/dev/null || true
 
 CFG="/var/lib/kos27/display.conf"
 CMD="${1:-status}"
@@ -278,11 +278,44 @@ if [ "${CMD}" = "apply-xrandr" ]; then
         esac
     done
 
-    # Nothing external connected -> ensure internal is enabled at preferred mode
-    if [ -z "${EXT_OUT}" ]; then
-        if [ -n "${INT_OUT}" ]; then
-            xrandr --output "${INT_OUT}" --auto --primary >/dev/null 2>&1 || true
+    apply_laptop_panel() {
+        OUT="$1"
+        WANT="$2"
+        OFF_EXT="${3:-}"
+        [ -n "${OUT}" ] || return 0
+        OFF_ARGS=""
+        [ -n "${OFF_EXT}" ] && OFF_ARGS="--output ${OFF_EXT} --off"
+
+        # Native 1:1 mode (sharpest pixels on 1366x768 panel)
+        if [ -z "${WANT}" ] || [ "${WANT}" = "auto" ]; then
+            # shellcheck disable=SC2086
+            xrandr ${OFF_ARGS} --output "${OUT}" --auto --scale 1x1 --panning 0x0 --primary >/dev/null 2>&1 || \
+                xrandr ${OFF_ARGS} --output "${OUT}" --auto --scale 1x1 --primary >/dev/null 2>&1 || true
+            return 0
         fi
+
+        # If laptop panel natively lists this exact mode (e.g. 1280x720 or FHD panel), use it 1:1
+        if xrandr --query 2>/dev/null | awk -v o="${OUT}" -v m="${WANT}" '
+            $1 == o && $2 == "connected" { inside=1; next }
+            inside && /^[^ ]/ { inside=0 }
+            inside && $1 == m { found=1; exit }
+            END { exit(found ? 0 : 1) }
+        '; then
+            # shellcheck disable=SC2086
+            xrandr ${OFF_ARGS} --output "${OUT}" --mode "${WANT}" --scale 1x1 --panning 0x0 --primary >/dev/null 2>&1 && return 0
+        fi
+
+        # Virtual Super-Resolution (GPU bilinear downscaling on Intel HD 5500 + panning to unlock full cursor area!)
+        # shellcheck disable=SC2086
+        xrandr ${OFF_ARGS} --output "${OUT}" --auto --scale-from "${WANT}" --filter bilinear --panning "${WANT}" --primary >/dev/null 2>&1 || \
+            xrandr ${OFF_ARGS} --output "${OUT}" --auto --scale-from "${WANT}" --panning "${WANT}" --primary >/dev/null 2>&1 || \
+            xrandr ${OFF_ARGS} --output "${OUT}" --auto --scale-from "${WANT}" --primary >/dev/null 2>&1 || \
+            xrandr ${OFF_ARGS} --output "${OUT}" --auto --scale 1x1 --panning 0x0 --primary >/dev/null 2>&1 || true
+    }
+
+    # Nothing external connected -> apply chosen native or Super-Resolution right on the laptop screen!
+    if [ -z "${EXT_OUT}" ]; then
+        apply_laptop_panel "${INT_OUT}" "${DISP_RES}" ""
         exit 0
     fi
 
@@ -297,9 +330,7 @@ if [ "${CMD}" = "apply-xrandr" ]; then
 
     case "${DISP_MODE}" in
         laptop)
-            if [ -n "${INT_OUT}" ]; then
-                xrandr --output "${EXT_OUT}" --off --output "${INT_OUT}" --auto --primary >/dev/null 2>&1 || true
-            fi
+            apply_laptop_panel "${INT_OUT}" "${DISP_RES}" "${EXT_OUT}"
             ;;
         external)
             if [ -n "${INT_OUT}" ]; then
@@ -337,8 +368,8 @@ if [ "${CMD}" = "apply-xrandr" ]; then
             if [ -n "${INT_OUT}" ]; then
                 # shellcheck disable=SC2086
                 xrandr --output "${EXT_OUT}" ${EXT_MODE_ARGS} --primary \
-                       --output "${INT_OUT}" --auto --left-of "${EXT_OUT}" >/dev/null 2>&1 || \
-                    xrandr --output "${EXT_OUT}" --auto --primary --output "${INT_OUT}" --auto --left-of "${EXT_OUT}" >/dev/null 2>&1 || true
+                       --output "${INT_OUT}" --auto --scale 1x1 --panning 0x0 --left-of "${EXT_OUT}" >/dev/null 2>&1 || \
+                    xrandr --output "${EXT_OUT}" --auto --primary --output "${INT_OUT}" --auto --scale 1x1 --panning 0x0 --left-of "${EXT_OUT}" >/dev/null 2>&1 || true
             else
                 # shellcheck disable=SC2086
                 xrandr --output "${EXT_OUT}" ${EXT_MODE_ARGS} --primary >/dev/null 2>&1 || true

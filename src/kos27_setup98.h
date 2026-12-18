@@ -41,7 +41,7 @@ static void* setup98_format_thread(void* varg) {
         snprintf(last_msg, sizeof(last_msg), "OK|\304\350\361\352 %s \356\362\364\356\360\354\340\362\350\360\356\342\340\355 (FAT32 + EXT4)!", dev);
     } else {
         int pfd[2];
-        if (pipe(pfd) == 0) {
+        if (pipe2(pfd, O_CLOEXEC) == 0) {
             pid_t pid = fork();
             if (pid == 0) {
                 close(pfd[0]); dup2(pfd[1], 1); dup2(pfd[1], 2); close(pfd[1]);
@@ -131,7 +131,7 @@ static void* setup98_hdd_install_thread(void* varg) {
         snprintf(last_msg, sizeof(last_msg), "OK|KOS27 \363\361\362\340\355\356\342\353\345\355\340 \355\340 %s!", a->dev);
     } else {
         int pfd[2];
-        if (pipe(pfd) == 0) {
+        if (pipe2(pfd, O_CLOEXEC) == 0) {
             pid_t pid = fork();
             if (pid == 0) {
                 close(pfd[0]); dup2(pfd[1], 1); dup2(pfd[1], 2); close(pfd[1]);
@@ -201,34 +201,39 @@ static void setup98_music_stop(void) {
 static void setup98_music_spawn(void) {
     if (g_headless || g_setup_music_muted || g_setup_music_pid > 0) return;
     char path[160];
-    snprintf(path, sizeof(path), "%s/setup_music.m4a", KOS_SOUNDS_DIR);
+    if (access("/tmp/kos27_sounds/setup_music.m4a", R_OK) == 0)
+        snprintf(path, sizeof(path), "/tmp/kos27_sounds/setup_music.m4a");
+    else
+        snprintf(path, sizeof(path), "%s/setup_music.m4a", KOS_SOUNDS_DIR);
     if (access(path, R_OK) != 0) return;
 
-    char backend[16] = "pulse", card[8] = "0";
+    char backend[16] = "pulse", card[16] = "0";
     read_sysfs_str("/tmp/kos27_audio_backend", backend, sizeof(backend));
     audio_get_card(card, sizeof(card));
     int force_direct_alsa = (strcmp(backend, "alsa") == 0 || g_setup_music_tries >= 2);
-    char alsa_dev[40];
+    char alsa_dev[64];
     snprintf(alsa_dev, sizeof(alsa_dev), "--audio-device=alsa/plughw:%s,0", card);
 
     g_setup_music_tries++;
     pid_t pid = fork();
     if (pid == 0) {
-        int dn = open("/dev/null", O_RDWR);
-        int lf = open("/var/log/kos27-setup-music.log", O_WRONLY | O_CREAT | O_APPEND, 0644);
+        int dn = open("/dev/null", O_RDWR | O_CLOEXEC);
+        int lf = open("/var/log/kos27-setup-music.log", O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
         if (dn >= 0) { dup2(dn, 0); dup2(dn, 1); close(dn); }
         if (lf >= 0) { dup2(lf, 2); close(lf); }
         if (force_direct_alsa) {
-            unsetenv("PULSE_SERVER");
             if (g_setup_music_tries % 2 == 1) {
-                execlp("mpv", "mpv", "--no-video", "--no-terminal", "--loop-file=inf",
+                execlp("env", "env", "-u", "PULSE_SERVER", "mpv", "--no-video", "--no-terminal",
+                       "--cache=yes", "--audio-buffer=0.5", "--loop-file=inf",
                        "--ao=alsa", alsa_dev, "--volume=90", path, (char*)NULL);
             } else {
-                execlp("mpv", "mpv", "--no-video", "--no-terminal", "--loop-file=inf",
+                execlp("env", "env", "-u", "PULSE_SERVER", "mpv", "--no-video", "--no-terminal",
+                       "--cache=yes", "--audio-buffer=0.5", "--loop-file=inf",
                        "--ao=alsa", "--volume=90", path, (char*)NULL);
             }
         } else {
-            execlp("mpv", "mpv", "--no-video", "--no-terminal", "--loop-file=inf",
+            execlp("mpv", "mpv", "--no-video", "--no-terminal",
+                   "--cache=yes", "--audio-buffer=0.5", "--loop-file=inf",
                    "--ao=pulse,alsa", "--volume=90", path, (char*)NULL);
         }
         _exit(127);
@@ -640,7 +645,7 @@ static const char* SETUP_HW_STEPS[8] = {
 };
 
 static const char* SETUP_SLIDE_TITLES[6] = {
-    "\304\356\341\360\356 \357\356\346\340\353\356\342\340\362\374 \342 \354\350\360 KOS27 v18.6!",
+    "\304\356\341\360\356 \357\356\346\340\353\356\342\340\362\374 \342 \354\350\360 KOS27 v18.9!",
     "\315\340\361\362\356\377\371\345\345 3D-\363\361\352\356\360\345\355\350\345 Intel HD 5500",
     "\310\343\360\373 \350 \357\360\356\343\360\340\354\354\373: Steam, Wine \350 TLauncher",
     "\314\356\355\350\362\356\360\373 \350 \362\345\353\345\342\350\347\356\360\373 HDMI / VGA \344\356 4K",
@@ -704,11 +709,14 @@ static void setup98_geometry(int* ox, int* oy, int* ow, int* oh, int* oside_w) {
     *oside_w = w >= 820 ? 242 : 196;
 }
 
-static void setup98_apply_system_settings(void) {
-    if (g_setup_saved_once) return;
-    g_setup_saved_once = 1;
+static int setup98_apply_system_settings(void) {
+    if (g_setup_saved_once) return 1;
     ensure_drive_c();
-    config_save();
+    if (!config_save()) {
+        strcpy(g_setup_err, "\316\370\350\341\352\340 \347\340\357\350\361\350 \355\340\361\362\360\356\345\352 C:\\config.ini (\357\360\356\342\345\360\374\362\345 \344\350\361\352)!");
+        return 0;
+    }
+    g_setup_saved_once = 1;
     audio_apply_volume();
     backlight_apply();
     if (!g_headless) {
@@ -721,21 +729,29 @@ static void setup98_apply_system_settings(void) {
         char* av[] = { "/usr/local/bin/kos27-display.sh", "audio", g_disp_audio ? "hdmi" : "pch", NULL };
         spawn_detached(av);
     }
+    return 1;
 }
 
 static void setup98_begin_install(void) {
     g_ui_sounds   = g_setup_comp[2] ? 1 : 0;
     g_night_light = g_setup_comp[3] ? 1 : 0;
     if (g_setup_type == 2) g_ui_sounds = 0; /* Compact mode disables extra UI sounds */
+    g_setup_saved_once = 0;
+    g_setup_err[0] = 0;
+
+    /* Save config.ini BEFORE copying to HDD; abort cleanly if saving fails! */
+    if (!setup98_apply_system_settings()) {
+        pthread_mutex_lock(&g_s98_disk_mtx);
+        snprintf(g_s98_disk_msg, sizeof(g_s98_disk_msg), "%.120s", g_setup_err);
+        pthread_mutex_unlock(&g_s98_disk_mtx);
+        play_sound_async("error");
+        g_need_redraw = 1;
+        return;
+    }
     g_fb_full_dirty = 1;
     clock_gettime(CLOCK_MONOTONIC, &g_setup_start_ts);
     g_setup_started = 1;
     g_setup_elapsed_ms = 0;
-    g_setup_saved_once = 0;
-    g_setup_err[0] = 0;
-
-    /* Save config.ini BEFORE copying to HDD so the installed HDD boots straight to desktop! */
-    setup98_apply_system_settings();
 
     /* If user chose a real HDD/SSD on Step 8, launch real background install right now! */
     pthread_mutex_lock(&g_s98_disk_mtx);
@@ -801,15 +817,35 @@ static int setup98_active_stage(void) {
     return 4;
 }
 
+static int g_setup_bg_w = 0, g_setup_bg_h = 0;
+
 static void setup98_render(void) {
-    /* 1. Classic Windows 98 Setup blue-to-teal background */
-    for (int y = 0; y < g_scr_h; y++) {
-        uint32_t col = (y < g_scr_h / 2)
-            ? rgb_lerp(0x00001858u, 0x00004C8Au, y, g_scr_h / 2)
-            : rgb_lerp(0x00004C8Au, 0x00007C88u, y - g_scr_h / 2, g_scr_h - g_scr_h / 2);
-        fill_rect(0, y, g_scr_w, 1, col);
+    /* 1. Classic Windows 98 Setup blue-to-teal background (RAM-cached for instant UI!) */
+    if (!g_setup_bg_cache || g_setup_bg_w != g_scr_w || g_setup_bg_h != g_scr_h) {
+        uint32_t* nb = (uint32_t*)malloc((size_t)g_scr_w * (size_t)g_scr_h * 4u);
+        if (nb) {
+            free(g_setup_bg_cache);
+            g_setup_bg_cache = nb; g_setup_bg_w = g_scr_w; g_setup_bg_h = g_scr_h;
+            for (int y = 0; y < g_scr_h; y++) {
+                uint32_t col = (y < g_scr_h / 2)
+                    ? rgb_lerp(0x00001858u, 0x00004C8Au, y, g_scr_h / 2)
+                    : rgb_lerp(0x00004C8Au, 0x00007C88u, y - g_scr_h / 2, g_scr_h - g_scr_h / 2);
+                uint32_t* __restrict__ row = g_setup_bg_cache + (size_t)y * (size_t)g_scr_w;
+                for (int x = 0; x < g_scr_w; x++) row[x] = col;
+            }
+        }
     }
-    draw_text_bold(22, 10, "\323\361\362\340\355\356\342\352\340 KOS27 v18.6  (\320\345\346\350\354 Windows 98 Setup)", C_WHITE, 0);
+    if (g_setup_bg_cache) {
+        memcpy(g_backbuf, g_setup_bg_cache, (size_t)g_scr_w * (size_t)g_scr_h * 4u);
+    } else {
+        for (int y = 0; y < g_scr_h; y++) {
+            uint32_t col = (y < g_scr_h / 2)
+                ? rgb_lerp(0x00001858u, 0x00004C8Au, y, g_scr_h / 2)
+                : rgb_lerp(0x00004C8Au, 0x00007C88u, y - g_scr_h / 2, g_scr_h - g_scr_h / 2);
+            fill_rect(0, y, g_scr_w, 1, col);
+        }
+    }
+    draw_text_bold(22, 10, "\323\361\362\340\355\356\342\352\340 KOS27 v18.9  (\320\345\346\350\354 Windows 98 Setup)", C_WHITE, 0);
     const char* rt = "HP ProBook 420 G2  |  Intel HD 5500 3D";
     draw_text(g_scr_w - text_width(rt, 0) - 22, 10, rt, 0x00B8DCF8u, 0);
 
@@ -828,7 +864,7 @@ static void setup98_render(void) {
 
     draw_w98_icon16(sx + 14, sy + 14, W98_ICO_MONITOR, 2);
     draw_text_bold(sx + 54, sy + 18, "KOS27 98", C_WHITE, 0);
-    draw_text(sx + 54, sy + 36, "v18.6 Setup", 0x009CE0FFu, 0);
+    draw_text(sx + 54, sy + 36, "v18.9 Setup", 0x009CE0FFu, 0);
     fill_rect(sx + 12, sy + 58, sw - 24, 1, 0x004884B8u);
 
     int cur_stage = setup98_active_stage();
@@ -887,9 +923,9 @@ static void setup98_render(void) {
     if (g_setup_step <= 8)
         snprintf(title, sizeof(title), "\314\340\361\362\345\360 \363\361\362\340\355\356\342\352\350 KOS27 98 - \302\356\357\360\356\361 %d \350\347 9", g_setup_step + 1);
     else if (g_setup_step == 9)
-        snprintf(title, sizeof(title), "\323\361\362\340\355\356\342\352\340 KOS27 v18.6 - \312\356\357\350\360\356\342\340\355\350\345 \350 \355\340\361\362\360\356\351\352\340 (3 \354\350\355.)");
+        snprintf(title, sizeof(title), "\323\361\362\340\355\356\342\352\340 KOS27 v18.9 - \312\356\357\350\360\356\342\340\355\350\345 \350 \355\340\361\362\360\356\351\352\340 (3 \354\350\355.)");
     else
-        snprintf(title, sizeof(title), "\323\361\362\340\355\356\342\352\340 KOS27 v18.6 - \307\340\342\345\360\370\345\355\356!");
+        snprintf(title, sizeof(title), "\323\361\362\340\355\356\342\352\340 KOS27 v18.9 - \307\340\342\345\360\370\345\355\356!");
     fill_hgrad(rx + 4, ry + 4, rw - 8, 26, C_NAVY, C_SKY);
     draw_text_bold(rx + 12, ry + 9, title, C_WHITE, 0);
 
@@ -900,7 +936,7 @@ static void setup98_render(void) {
 
     if (g_setup_step == 0) {
         draw_w98_icon16(cx, cy, W98_ICO_MONITOR, 3);
-        draw_text_bold(cx + 64, cy + 4,  "\304\356\341\360\356 \357\356\346\340\353\356\342\340\362\374 \342 \363\361\362\340\355\356\342\352\363 KOS27 v18.6!", C_NAVY, 0);
+        draw_text_bold(cx + 64, cy + 4,  "\304\356\341\360\356 \357\356\346\340\353\356\342\340\362\374 \342 \363\361\362\340\355\356\342\352\363 KOS27 v18.9!", C_NAVY, 0);
         draw_text(cx + 64, cy + 26, "\314\340\361\362\345\360 \355\340\361\362\360\356\350\362 \342\340\370\363 \361\350\361\362\345\354\363 \342 \352\353\340\361\361\350\367\345\361\352\356\354 \361\362\350\353\345 Windows 98.", C_INK, 0);
         draw_text(cx + 64, cy + 44, "\323\361\362\340\355\356\342\352\340 \342\352\353\376\367\340\345\362 9 \375\352\360\340\355\356\342 \342\356\357\360\356\361\356\342 \350 3-\354\350\355\363\362\355\363\376 \355\340\361\362\360\356\351\352\363.", C_MUTED, 0);
 
@@ -924,7 +960,7 @@ static void setup98_render(void) {
 
     } else if (g_setup_step == 1) {
         draw_w98_icon16(cx, cy, W98_ICO_LICENSE, 3);
-        draw_text_bold(cx + 64, cy + 6,  "\313\350\366\345\355\347\350\356\355\355\356\345 \361\356\343\353\340\370\345\355\350\345 KOS27 v18.6", C_NAVY, 0);
+        draw_text_bold(cx + 64, cy + 6,  "\313\350\366\345\355\347\350\356\355\355\356\345 \361\356\343\353\340\370\345\355\350\345 KOS27 v18.9", C_NAVY, 0);
         draw_text(cx + 64, cy + 28, "\302\355\350\354\340\362\345\353\374\355\356 \357\360\356\367\350\362\340\351\362\345 \363\361\353\356\342\350\377 \350 \357\356\344\362\342\345\360\344\350\362\345 \361\356\343\353\340\361\350\345.", C_MUTED, 0);
 
         draw_bevel_box(cx, cy + 64, cw, 198, C_WHITE, 1);
@@ -1225,7 +1261,7 @@ static void setup98_render(void) {
             if (hidx > 7) hidx = 7;
             snprintf(st_line, sizeof(st_line), "%s", SETUP_HW_STEPS[hidx]);
         } else {
-            snprintf(st_line, sizeof(st_line), "\307\340\342\345\360\370\345\355\350\345 \363\361\362\340\355\356\342\352\350 \350 \364\350\355\340\353\374\355\340\377 \356\357\362\350\354\350\347\340\366\350\377 KOS27 v18.6...");
+            snprintf(st_line, sizeof(st_line), "\307\340\342\345\360\370\345\355\350\345 \363\361\362\340\355\356\342\352\350 \350 \364\350\355\340\353\374\355\340\377 \356\357\362\350\354\350\347\340\366\350\377 KOS27 v18.9...");
         }
         pthread_mutex_lock(&g_s98_disk_mtx);
         if (g_s98_hdd_dev[0] && g_s98_hdd_prog[0]) {
@@ -1259,7 +1295,7 @@ static void setup98_render(void) {
             draw_text_bold(cx + 64, cy + 6,  "\323\361\362\340\355\356\342\352\340 \355\340 HDD \347\340\342\345\360\370\350\353\340\361\374 \361 \356\370\350\341\352\356\351!", C_RED, 0);
             draw_text(cx + 64, cy + 28, hdd_err[0] ? hdd_err : "\317\360\356\342\345\360\374\362\345 \344\350\361\352 \350 \357\356\342\362\356\360\350\362\345 \363\361\362\340\355\356\342\352\363 (USB \360\340\341\356\362\340\345\362).", C_BROWN, 0);
         } else {
-            draw_text_bold(cx + 64, cy + 6,  "\323\361\362\340\355\356\342\352\340 KOS27 v18.6 \363\361\357\345\370\355\356 \347\340\342\345\360\370\345\355\340!", C_GREEN, 0);
+            draw_text_bold(cx + 64, cy + 6,  "\323\361\362\340\355\356\342\352\340 KOS27 v18.9 \363\361\357\345\370\355\356 \347\340\342\345\360\370\345\355\340!", C_GREEN, 0);
             draw_text(cx + 64, cy + 28, "\302\361\345 \364\340\351\353\373 \361\352\356\357\350\360\356\342\340\355\373, 3D-\344\360\340\351\342\345\360\373 \350 \356\341\356\360\363\344\356\342\340\355\350\345 \355\340\361\362\360\356\345\355\373.", C_INK, 0);
         }
 
@@ -1297,8 +1333,12 @@ static void setup98_render(void) {
 }
 
 static void setup98_finish_to_desktop(void) {
+    if (!setup98_apply_system_settings()) {
+        play_sound_async("error");
+        g_need_redraw = 1;
+        return;
+    }
     setup98_music_stop();
-    setup98_apply_system_settings();
     g_in_setup = 0;
     g_setup_started = 0;
     g_fb_full_dirty = 1;
