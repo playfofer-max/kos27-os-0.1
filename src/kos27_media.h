@@ -191,7 +191,7 @@ static void cam_save_photo_bmp(void) {
     pthread_mutex_lock(&g_cam_mtx);
     int ok = write_rgb32_bmp(full, g_cam_rgb, CAM_W, CAM_H);
     pthread_mutex_unlock(&g_cam_mtx);
-    if (ok) { snprintf(g_cam_status, sizeof(g_cam_status), "\324\356\362\356 \361\356\365\360\340\355\345\355\356: C:\\%s", fname); play_sound_async("ding"); }
+    if (ok) { g_need_fm_refresh = 1; snprintf(g_cam_status, sizeof(g_cam_status), "\324\356\362\356 \361\356\365\360\340\355\345\355\356: C:\\%s", fname); play_sound_async("ding"); }
     else { strcpy(g_cam_status, "\316\370\350\341\352\340 \361\356\365\360\340\355\345\355\350\377 \364\356\362\356 (\344\350\361\352 \357\356\353\356\355?)."); play_sound_async("error"); }
 }
 
@@ -205,7 +205,16 @@ static void take_screenshot_bmp(void) {
         snprintf(full, sizeof(full), "%s/%s", KOS_DRIVE_C, fname);
     } while (access(full, F_OK) == 0 && g_screen_seq < 999);
 
-    if (write_rgb32_bmp(full, g_backbuf, g_scr_w, g_scr_h)) {
+    uint32_t* xbuf = NULL; int xw = 0, xh = 0;
+    int saved = 0;
+    if (g_x11_mode && !g_headless && x11_capture_root_rgb32(&xbuf, &xw, &xh)) {
+        saved = write_rgb32_bmp(full, xbuf, xw, xh);
+        free(xbuf);
+    } else {
+        saved = write_rgb32_bmp(full, g_backbuf, g_scr_w, g_scr_h);
+    }
+    if (saved) {
+        g_need_fm_refresh = 1;
         char msg[88]; snprintf(msg, sizeof(msg), "\321\352\360\350\355\370\356\362 \361\356\365\360\340\355\270\355: C:\\%s", fname);
         show_toast(msg, 4);
         play_sound_async("ding");
@@ -276,10 +285,12 @@ static void mic_rec_stop(void) {
 static void mic_toggle_record(void) {
     if (g_mic_rec_active) {
         mic_rec_stop();
+        g_need_fm_refresh = 1; g_need_med_refresh = 1;
         snprintf(g_mic_status, sizeof(g_mic_status), "\307\340\357\350\361\374 \361\356\365\360\340\355\345\355\340: C:\\%s", g_mic_last_wav);
         play_sound_async("ding"); if (!g_headless) mic_monitor_start(); return;
     }
-    mic_monitor_stop(); usleep(50000);
+    mic_monitor_stop();
+    for (int mw = 0; mw < 4 && g_mic_mon_pid > 0; mw++) usleep(5000);
     char full[160];
     do {
         snprintf(g_mic_last_wav, sizeof(g_mic_last_wav), "Golos_%03d.wav", g_voice_seq++);
@@ -334,7 +345,7 @@ static int imgv_load_bmp_path(const char* full_path, const char* display_name) {
     }
     free(raw);
     g_imgv_loaded = 1; g_imgv_orig_w = (int)w; g_imgv_orig_h = (int)h;
-    snprintf(g_imgv_name, sizeof(g_imgv_name), "%.44s", display_name);
+    utf8_to_cp1251(display_name, g_imgv_name, (int)sizeof(g_imgv_name));
     return 1;
 }
 
@@ -347,7 +358,7 @@ static int imgv_load_any_path(const char* full_path, const char* display_name) {
     if (g_headless) {
         for (int i = 0; i < IMGV_W * IMGV_H; i++) g_imgv_buf[i] = 0x001E4278u;
         g_imgv_loaded = 1; g_imgv_orig_w = 1280; g_imgv_orig_h = 720;
-        snprintf(g_imgv_name, sizeof(g_imgv_name), "%.44s", display_name);
+        utf8_to_cp1251(display_name, g_imgv_name, (int)sizeof(g_imgv_name));
         return 1;
     }
     const char* tmp_bmp = "/tmp/kos27_img_conv.bmp";

@@ -1,5 +1,5 @@
 #!/bin/sh
-# KOS27 v20.1 KOSRAR — Universal Archive Manager Engine (WinRAR Analog: ZIP/RAR/RAR5/7Z/TAR/ISO/CAB/DEB/APK)
+# KOS27 v20.5 KOSRAR — Universal Archive Manager Engine (WinRAR Analog: ZIP/RAR/RAR5/7Z/TAR/ISO/CAB/DEB/APK)
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export LANG=C.UTF-8
 
@@ -163,7 +163,7 @@ check_archive_safe() {
         *.tar|*.tar.gz|*.tgz|*.tar.bz2|*.tbz2|*.tar.xz|*.txz|*.tar.zst)
             if tar -tf "${_a}" 2>/dev/null | grep -Eq '(^/|(^|/)\.\.(/|$))'; then return 1; fi
             ;;
-        *.zip|*.apk)
+        *.zip|*.apk|*.jar)
             if command -v unzip >/dev/null 2>&1; then
                 if unzip -Z1 "${_a}" 2>/dev/null | grep -Eq '(^/|(^|/)\.\.(/|$))'; then return 1; fi
             elif command -v 7z >/dev/null 2>&1; then
@@ -175,6 +175,13 @@ check_archive_safe() {
                 if unrar lb "${_a}" 2>/dev/null | grep -Eq '(^/|(^|/)\.\.(/|$))'; then return 1; fi
             elif command -v 7z >/dev/null 2>&1; then
                 if 7z l -slt "${_a}" 2>/dev/null | awk -F' = ' '/^Path = /{print $2}' | grep -Eq '(^/|(^|/)\.\.(/|$))'; then return 1; fi
+            elif command -v unrar-free >/dev/null 2>&1; then
+                if unrar-free -t "${_a}" 2>/dev/null | awk '/^ [^-]/{sub(/^ +/,""); print}' | grep -Eq '(^/|(^|/)\.\.(/|$))'; then return 1; fi
+            fi
+            ;;
+        *.cab)
+            if command -v cabextract >/dev/null 2>&1; then
+                if cabextract -l "${_a}" 2>/dev/null | awk -F'|' 'NF>=3{gsub(/^[ \t]+|[ \t]+$/, "", $3); print $3}' | grep -Eq '(^/|(^|/)\.\.(/|$))'; then return 1; fi
             fi
             ;;
         *)
@@ -204,7 +211,7 @@ if [ "${CMD}" = "extract" ]; then
             if command -v unrar >/dev/null 2>&1 && unrar x -o+ -inul "${ARC}" "${OUT}/" >/dev/null 2>&1; then
                 echo "OK|${OUT}"; exit 0
             fi
-            if command -v unrar-free >/dev/null 2>&1 && unrar-free -x -f "${ARC}" "${OUT}" >/dev/null 2>&1; then
+            if command -v unrar-free >/dev/null 2>&1 && check_archive_safe "${ARC}" "${LOW}" && unrar-free -x -f "${ARC}" "${OUT}" >/dev/null 2>&1; then
                 echo "OK|${OUT}"; exit 0
             fi
             ;;

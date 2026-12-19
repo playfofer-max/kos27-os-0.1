@@ -1,5 +1,5 @@
 #!/bin/sh
-# KOS27 v20.1 X11 Desktop Session — Live KOS27 Desktop + Floating Windowed Chromium, 3D OpenGL, Steam, Wine, Java!
+# KOS27 v20.5 X11 Desktop Session — Live KOS27 Desktop + Floating Windowed Chromium, 3D OpenGL, Steam, Wine, Java!
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export HOME=/var/lib/kos27
 export LANG=ru_RU.UTF-8
@@ -48,7 +48,7 @@ cat > /var/lib/kos27/.config/openbox/rc.xml << 'EOF'
     <focusNew>yes</focusNew>
     <followMouse>no</followMouse>
     <focusLast>yes</focusLast>
-    <raiseOnFocus>no</raiseOnFocus>
+    <raiseOnFocus>yes</raiseOnFocus>
   </focus>
   <placement><policy>Smart</policy><center>yes</center></placement>
   <theme>
@@ -58,14 +58,72 @@ cat > /var/lib/kos27/.config/openbox/rc.xml << 'EOF'
     <animateIconify>no</animateIconify>
   </theme>
   <desktops><number>1</number><firstdesk>1</firstdesk><popupTime>0</popupTime></desktops>
-  <resize><drawContents>yes</drawContents><popupShow>Nonpixel</popupShow></resize>
+  <resize><drawContents>no</drawContents><popupShow>Nonpixel</popupShow></resize>
   <margins><top>0</top><bottom>32</bottom><left>0</left><right>0</right></margins>
   <keyboard>
-    <keybind key="A-F4"><action name="Close"/></keybind>
-    <keybind key="A-Tab"><action name="NextWindow"/></keybind>
+    <keybind key="A-F4">
+      <action name="If">
+        <query target="default"><title>KOS27 Desktop</title></query>
+        <then><action name="Execute"><command>sh -c 'printf close &gt; /tmp/kos27_wm_cmd.$$ &amp;&amp; mv -f /tmp/kos27_wm_cmd.$$ /tmp/kos27_wm_cmd &amp;&amp; pkill -USR1 -x kos27-shell'</command></action></then>
+        <else><action name="Close"/></else>
+      </action>
+    </keybind>
+    <keybind key="A-Tab">
+      <action name="If">
+        <query target="default"><title>KOS27 Desktop</title></query>
+        <then><action name="Execute"><command>sh -c 'printf alt-tab &gt; /tmp/kos27_wm_cmd.$$ &amp;&amp; mv -f /tmp/kos27_wm_cmd.$$ /tmp/kos27_wm_cmd &amp;&amp; pkill -USR1 -x kos27-shell'</command></action></then>
+        <else><action name="NextWindow"/></else>
+      </action>
+    </keybind>
+    <keybind key="Print"><action name="Execute"><command>sh -c 'printf screenshot &gt; /tmp/kos27_wm_cmd.$$ &amp;&amp; mv -f /tmp/kos27_wm_cmd.$$ /tmp/kos27_wm_cmd &amp;&amp; pkill -USR1 -x kos27-shell'</command></action></keybind>
+    <keybind key="XF86AudioRaiseVolume"><action name="Execute"><command>sh -c 'printf vol-up &gt; /tmp/kos27_wm_cmd.$$ &amp;&amp; mv -f /tmp/kos27_wm_cmd.$$ /tmp/kos27_wm_cmd &amp;&amp; pkill -USR1 -x kos27-shell'</command></action></keybind>
+    <keybind key="XF86AudioLowerVolume"><action name="Execute"><command>sh -c 'printf vol-down &gt; /tmp/kos27_wm_cmd.$$ &amp;&amp; mv -f /tmp/kos27_wm_cmd.$$ /tmp/kos27_wm_cmd &amp;&amp; pkill -USR1 -x kos27-shell'</command></action></keybind>
+    <keybind key="XF86AudioMute"><action name="Execute"><command>sh -c 'printf vol-mute &gt; /tmp/kos27_wm_cmd.$$ &amp;&amp; mv -f /tmp/kos27_wm_cmd.$$ /tmp/kos27_wm_cmd &amp;&amp; pkill -USR1 -x kos27-shell'</command></action></keybind>
+    <keybind key="XF86MonBrightnessUp"><action name="Execute"><command>sh -c 'printf brt-up &gt; /tmp/kos27_wm_cmd.$$ &amp;&amp; mv -f /tmp/kos27_wm_cmd.$$ /tmp/kos27_wm_cmd &amp;&amp; pkill -USR1 -x kos27-shell'</command></action></keybind>
+    <keybind key="XF86MonBrightnessDown"><action name="Execute"><command>sh -c 'printf brt-down &gt; /tmp/kos27_wm_cmd.$$ &amp;&amp; mv -f /tmp/kos27_wm_cmd.$$ /tmp/kos27_wm_cmd &amp;&amp; pkill -USR1 -x kos27-shell'</command></action></keybind>
+    <keybind key="C-Escape"><action name="Execute"><command>sh -c 'printf start &gt; /tmp/kos27_wm_cmd.$$ &amp;&amp; mv -f /tmp/kos27_wm_cmd.$$ /tmp/kos27_wm_cmd &amp;&amp; pkill -USR1 -x kos27-shell'</command></action></keybind>
+    <keybind key="W-space"><action name="Execute"><command>sh -c 'printf start &gt; /tmp/kos27_wm_cmd.$$ &amp;&amp; mv -f /tmp/kos27_wm_cmd.$$ /tmp/kos27_wm_cmd &amp;&amp; pkill -USR1 -x kos27-shell'</command></action></keybind>
+    <keybind key="W-d"><action name="Execute"><command>pkill -USR2 -x kos27-shell</command></action></keybind>
+    <keybind key="W-e"><action name="Execute"><command>sh -c 'printf explorer &gt; /tmp/kos27_wm_cmd.$$ &amp;&amp; mv -f /tmp/kos27_wm_cmd.$$ /tmp/kos27_wm_cmd &amp;&amp; pkill -USR1 -x kos27-shell'</command></action></keybind>
+    <keybind key="W-r"><action name="Execute"><command>sh -c 'printf cmd &gt; /tmp/kos27_wm_cmd.$$ &amp;&amp; mv -f /tmp/kos27_wm_cmd.$$ /tmp/kos27_wm_cmd &amp;&amp; pkill -USR1 -x kos27-shell'</command></action></keybind>
+    <keybind key="W-l"><action name="Execute"><command>sh -c 'printf sleep &gt; /tmp/kos27_wm_cmd.$$ &amp;&amp; mv -f /tmp/kos27_wm_cmd.$$ /tmp/kos27_wm_cmd &amp;&amp; pkill -USR1 -x kos27-shell'</command></action></keybind>
+    <keybind key="C-S-Escape"><action name="Execute"><command>sh -c 'printf taskmgr &gt; /tmp/kos27_wm_cmd.$$ &amp;&amp; mv -f /tmp/kos27_wm_cmd.$$ /tmp/kos27_wm_cmd &amp;&amp; pkill -USR1 -x kos27-shell'</command></action></keybind>
+    <keybind key="W-Left">
+      <action name="If">
+        <query target="default"><title>KOS27 Desktop</title></query>
+        <then><action name="Execute"><command>sh -c 'printf snap-left &gt; /tmp/kos27_wm_cmd.$$ &amp;&amp; mv -f /tmp/kos27_wm_cmd.$$ /tmp/kos27_wm_cmd &amp;&amp; pkill -USR1 -x kos27-shell'</command></action></then>
+        <else><action name="UnmaximizeFull"/><action name="MoveResizeTo"><x>0</x><y>0</y><width>50%</width><height>100%</height></action></else>
+      </action>
+    </keybind>
+    <keybind key="W-Right">
+      <action name="If">
+        <query target="default"><title>KOS27 Desktop</title></query>
+        <then><action name="Execute"><command>sh -c 'printf snap-right &gt; /tmp/kos27_wm_cmd.$$ &amp;&amp; mv -f /tmp/kos27_wm_cmd.$$ /tmp/kos27_wm_cmd &amp;&amp; pkill -USR1 -x kos27-shell'</command></action></then>
+        <else><action name="UnmaximizeFull"/><action name="MoveResizeTo"><x>-0</x><y>0</y><width>50%</width><height>100%</height></action></else>
+      </action>
+    </keybind>
+    <keybind key="W-Up">
+      <action name="If">
+        <query target="default"><title>KOS27 Desktop</title></query>
+        <then><action name="Execute"><command>sh -c 'printf snap-up &gt; /tmp/kos27_wm_cmd.$$ &amp;&amp; mv -f /tmp/kos27_wm_cmd.$$ /tmp/kos27_wm_cmd &amp;&amp; pkill -USR1 -x kos27-shell'</command></action></then>
+        <else><action name="MaximizeFull"/></else>
+      </action>
+    </keybind>
+    <keybind key="W-Down">
+      <action name="If">
+        <query target="default"><title>KOS27 Desktop</title></query>
+        <then><action name="Execute"><command>sh -c 'printf snap-down &gt; /tmp/kos27_wm_cmd.$$ &amp;&amp; mv -f /tmp/kos27_wm_cmd.$$ /tmp/kos27_wm_cmd &amp;&amp; pkill -USR1 -x kos27-shell'</command></action></then>
+        <else><action name="Iconify"/></else>
+      </action>
+    </keybind>
   </keyboard>
   <mouse>
+    <context name="Frame">
+      <mousebind button="Left" action="Press"><action name="Focus"/><action name="Raise"/></mousebind>
+      <mousebind button="Right" action="Press"><action name="Focus"/><action name="Raise"/></mousebind>
+    </context>
     <context name="Titlebar">
+      <mousebind button="Left" action="Press"><action name="Focus"/><action name="Raise"/></mousebind>
       <mousebind button="Left" action="Drag"><action name="Move"/></mousebind>
       <mousebind button="Left" action="DoubleClick"><action name="ToggleMaximize"/></mousebind>
     </context>

@@ -1,5 +1,5 @@
 #!/bin/sh
-# KOS27 v20.1 Display Manager — HDMI & VGA High-Resolution (1080p / 2K / 4K) + HDMI Audio
+# KOS27 v20.5 Display Manager — HDMI & VGA High-Resolution (1080p / 2K / 4K) + HDMI Audio
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export HOME=/var/lib/kos27
 export XDG_RUNTIME_DIR=/tmp/runtime-kos27
@@ -122,8 +122,9 @@ ensure_xrandr_mode() {
         RATE="30"
     fi
 
-    if command -v cvt >/dev/null 2>&1; then
-        ML=$(cvt "${W}" "${H}" "${RATE}" 2>/dev/null | awk '/Modeline/{ $1=""; sub(/^ /, ""); print; exit }')
+    CVT_BIN=$(command -v cvt 2>/dev/null || command -v xcvt 2>/dev/null || true)
+    if [ -n "${CVT_BIN}" ]; then
+        ML=$("${CVT_BIN}" "${W}" "${H}" "${RATE}" 2>/dev/null | awk '/Modeline/{ $1=""; sub(/^ /, ""); print; exit }')
         if [ -n "${ML}" ]; then
             MNAME="KOS_${W}x${H}_${RATE}"
             MPARAMS=$(echo "${ML}" | sed 's/^"[^"]*"[[:space:]]*//')
@@ -172,7 +173,19 @@ if [ "${CMD}" = "apply-drm" ]; then
 
     if command -v pgrep >/dev/null 2>&1 && pgrep -x Xorg >/dev/null 2>&1; then
         apply_audio_route "${DISP_AUDIO}" >/dev/null 2>&1 || true
-        echo "OK|X11|${DISP_MODE}"
+        X_EXT=0
+        for d in /sys/class/drm/card*-*; do
+            [ -r "${d}/status" ] || continue
+            conn="${d##*/card*-}"
+            if [ "$(classify_conn "${conn}")" != "LAPTOP" ] && [ "$(cat "${d}/status" 2>/dev/null)" = "connected" ]; then
+                X_EXT=$((X_EXT + 1))
+            fi
+        done
+        if [ "${DISP_MODE}" = "external" ] && [ "${X_EXT}" -eq 0 ]; then
+            echo "NOEXT|LAPTOP"
+        else
+            echo "OK|X11|${DISP_MODE}"
+        fi
         exit 0
     fi
 
@@ -335,7 +348,7 @@ if [ "${CMD}" = "apply-xrandr" ]; then
         external)
             if [ -n "${INT_OUT}" ]; then
                 # shellcheck disable=SC2086
-                xrandr --output "${INT_OUT}" --off --output "${EXT_OUT}" ${EXT_MODE_ARGS} --primary >/dev/null 2>&1 || \
+                xrandr --output "${INT_OUT}" --off --output "${EXT_OUT}" ${EXT_MODE_ARGS} --scale 1x1 --panning 0x0 --primary >/dev/null 2>&1 || \
                     xrandr --output "${INT_OUT}" --off --output "${EXT_OUT}" --auto --primary >/dev/null 2>&1 || true
             else
                 # shellcheck disable=SC2086
@@ -355,7 +368,7 @@ if [ "${CMD}" = "apply-xrandr" ]; then
                     ')
                 fi
                 # shellcheck disable=SC2086
-                xrandr --output "${EXT_OUT}" ${EXT_MODE_ARGS} --primary \
+                xrandr --output "${EXT_OUT}" ${EXT_MODE_ARGS} --scale 1x1 --panning 0x0 --primary \
                        --output "${INT_OUT}" --auto --same-as "${EXT_OUT}" ${TARGET_SCALE:+--scale-from "${TARGET_SCALE}"} >/dev/null 2>&1 || \
                     xrandr --output "${EXT_OUT}" --auto --primary --output "${INT_OUT}" --auto --same-as "${EXT_OUT}" >/dev/null 2>&1 || true
             else
@@ -367,7 +380,7 @@ if [ "${CMD}" = "apply-xrandr" ]; then
             # auto: External HDMI/VGA as primary at high-res + Laptop extended to the left
             if [ -n "${INT_OUT}" ]; then
                 # shellcheck disable=SC2086
-                xrandr --output "${EXT_OUT}" ${EXT_MODE_ARGS} --primary \
+                xrandr --output "${EXT_OUT}" ${EXT_MODE_ARGS} --scale 1x1 --panning 0x0 --primary \
                        --output "${INT_OUT}" --auto --scale 1x1 --panning 0x0 --left-of "${EXT_OUT}" >/dev/null 2>&1 || \
                     xrandr --output "${EXT_OUT}" --auto --primary --output "${INT_OUT}" --auto --scale 1x1 --panning 0x0 --left-of "${EXT_OUT}" >/dev/null 2>&1 || true
             else

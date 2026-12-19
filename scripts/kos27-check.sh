@@ -1,5 +1,5 @@
 #!/bin/sh
-# KOS27 v20.1 Automatic System Diagnostics & Auto-Fix Tool
+# KOS27 v20.5 Automatic System Diagnostics & Auto-Fix Tool
 # Usage:
 #   kos27-check.sh               - Pretty terminal report
 #   kos27-check.sh --pipe        - Machine-readable STATUS|CODE|TITLE|DETAIL lines (for GUI)
@@ -28,7 +28,7 @@ while [ $# -gt 0 ]; do
             fi
             ;;
         --help|-h)
-            echo "KOS27 System Check v20.1: kos27-check.sh [--pipe] [--fix] [--save [path]]"
+            echo "KOS27 System Check v20.5: kos27-check.sh [--pipe] [--fix] [--save [path]]"
             exit 0
             ;;
     esac
@@ -533,7 +533,7 @@ for sf in kos27-shell kos27-init.sh kos27-audio-init.sh kos27-xorg-prep.sh kos27
           kos27-steam.sh kos27-gameboost.sh kos27-archive.sh kos27-img2rgb.py kos27-file2txt.py kos27-check.sh kos27-desktop-x11.sh kos27-xapp.sh kos27-av.py kos27-hdd-tune.sh kos27-happ.sh kos27-office.py kos27-printer.sh kos27-render-print.py kos27-pkg.sh; do
     if [ -x "/usr/local/bin/${sf}" ]; then SCR_OK=$((SCR_OK + 1)); else SCR_MISS=$((SCR_MISS + 1)); fi
 done
-CVT_ST="нет"; command -v cvt >/dev/null 2>&1 && CVT_ST="OK"
+CVT_ST="нет"; (command -v cvt >/dev/null 2>&1 || command -v xcvt >/dev/null 2>&1) && CVT_ST="OK"
 CHR_ST="нет"; command -v chromium >/dev/null 2>&1 && CHR_ST="OK"
 if [ "${SCR_MISS}" -eq 0 ] && [ "${CVT_ST}" = "OK" ] && [ "${CHR_ST}" = "OK" ]; then
     emit "OK" "TOOLS" "Скрипты и утилиты ОС" "Скрипты=${SCR_OK}/30, cvt=OK, chromium=OK"
@@ -564,7 +564,7 @@ elif [ "${MODE}" = "save" ]; then
     mkdir -p "$(dirname "${SAVE_PATH}")" 2>/dev/null || true
     {
         echo "=============================================================="
-        echo "  KOS27 v20.1 - Отчёт автоматической проверки системы"
+        echo "  KOS27 v20.5 - Отчёт автоматической проверки системы"
         echo "  Дата: $(date '+%Y-%m-%d %H:%M:%S')"
         echo "  Итог: OK=${OK_CNT} | WARN=${WARN_CNT} | FAIL=${FAIL_CNT}"
         [ -n "${FIX_LOG}" ] && echo "  Автоисправления: ${FIX_LOG}"

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# KOS27 v20.1 Disk Manager & Installer (used directly inside Windows 98 Setup Wizard!)
+# KOS27 v20.5 Disk Manager & Installer (used directly inside Windows 98 Setup Wizard!)
 # Usage:
 #   kos27-install-disk.sh list
 #   kos27-install-disk.sh format <target_disk>
@@ -238,7 +238,7 @@ if [ "${CMD}" = "install" ] && [ -n "${2:-}" ]; then
     MNT_EFI_OK=1
 
     /usr/local/bin/kos27-hdd-tune.sh >/dev/null 2>&1 || true
-    echo "PROG|30|Копирование файлов KOS27 v20.1 на жёсткий диск (AF 4K, ~2 мин.)..."
+    echo "PROG|30|Копирование файлов KOS27 v20.5 на жёсткий диск (AF 4K, ~2 мин.)..."
     rsync -aAX --exclude='/dev/*' --exclude='/proc/*' --exclude='/sys/*' --exclude='/tmp/*' \
           --exclude='/run/*' --exclude='/mnt/*' --exclude='/media/*' --exclude='/var/log/*' \
           --exclude='/boot/efi' --exclude='/boot/efi/*' --exclude='/lost+found' \
@@ -274,7 +274,7 @@ insmod ext2
 insmod fat
 insmod search_fs_uuid
 
-menuentry "KOS27 v20.1 (HP ProBook - Intel HD 5500 3D Graphics)" {
+menuentry "KOS27 v20.5 (HP ProBook - Intel HD 5500 3D Graphics)" {
     search --no-floppy --fs-uuid --set=root ${ROOT_UUID}
     if [ "\$grub_platform" = "efi" ]; then
         insmod efi_gop
@@ -287,7 +287,7 @@ menuentry "KOS27 v20.1 (HP ProBook - Intel HD 5500 3D Graphics)" {
     initrd /boot/${INITRD}
 }
 
-menuentry "KOS27 v20.1 (External HDMI / VGA High-Res - Full HD / 2K / 4K)" {
+menuentry "KOS27 v20.5 (External HDMI / VGA High-Res - Full HD / 2K / 4K)" {
     search --no-floppy --fs-uuid --set=root ${ROOT_UUID}
     if [ "\$grub_platform" = "efi" ]; then
         insmod efi_gop
@@ -300,7 +300,7 @@ menuentry "KOS27 v20.1 (External HDMI / VGA High-Res - Full HD / 2K / 4K)" {
     initrd /boot/${INITRD}
 }
 
-menuentry "KOS27 v20.1 (Safe Graphics / VESA-UEFI 2D)" {
+menuentry "KOS27 v20.5 (Safe Graphics / VESA-UEFI 2D)" {
     search --no-floppy --fs-uuid --set=root ${ROOT_UUID}
     insmod all_video
     set gfxpayload=1024x768x32,1024x768,auto
@@ -309,17 +309,25 @@ menuentry "KOS27 v20.1 (Safe Graphics / VESA-UEFI 2D)" {
 }
 EOF
 
-    GRUB_OK=0
+    BIOS_OK=0
+    EFI_OK=0
     : > /var/log/kos27-grub.log 2>/dev/null || true
     if grub-install --target=i386-pc --boot-directory="${IMNT}/boot" --recheck --force "${TARGET}" >>/var/log/kos27-grub.log 2>&1; then
-        GRUB_OK=1
+        BIOS_OK=1
     fi
     if grub-install --target=x86_64-efi --boot-directory="${IMNT}/boot" --efi-directory="${IMNT}/boot/efi" --bootloader-id=KOS27 --removable --no-nvram >>/var/log/kos27-grub.log 2>&1; then
-        GRUB_OK=1
+        EFI_OK=1
     fi
-    if [ "${GRUB_OK}" -eq 0 ]; then
-        echo "ERR|Не удалось установить загрузчик GRUB (см. /var/log/kos27-grub.log)"
-        exit 1
+    if [ -d /sys/firmware/efi ]; then
+        if [ "${EFI_OK}" -eq 0 ]; then
+            echo "ERR|Не удалось установить UEFI-загрузчик GRUB (см. /var/log/kos27-grub.log)"
+            exit 1
+        fi
+    else
+        if [ "${BIOS_OK}" -eq 0 ]; then
+            echo "ERR|Не удалось установить Legacy BIOS-загрузчик GRUB (см. /var/log/kos27-grub.log)"
+            exit 1
+        fi
     fi
     mkdir -p "${IMNT}/boot/efi/EFI/BOOT" "${IMNT}/boot/efi/EFI/KOS27"
     for efi_cfg in "${IMNT}/boot/efi/EFI/BOOT/grub.cfg" "${IMNT}/boot/efi/EFI/KOS27/grub.cfg"; do

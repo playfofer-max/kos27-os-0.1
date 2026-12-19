@@ -103,8 +103,10 @@ static void* vpn_connect_thread(void* varg) {
         if (fp) { if (fgets(ipb, sizeof(ipb), fp)) { size_t il = strlen(ipb); while (il>0&&(ipb[il-1]=='\n'||ipb[il-1]=='\r')) ipb[--il]=0; } pclose(fp); }
         if (ipb[0]) {
             pthread_mutex_lock(&g_vpn_mtx);
-            snprintf(g_vpn_ip, sizeof(g_vpn_ip), "%.44s", ipb);
-            kos_request_redraw();
+            if (my_gen == g_vpn_gen && g_vpn_connected) {
+                snprintf(g_vpn_ip, sizeof(g_vpn_ip), "%.44s", ipb);
+                kos_request_redraw();
+            }
             pthread_mutex_unlock(&g_vpn_mtx);
         }
     }

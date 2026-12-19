@@ -178,7 +178,8 @@ def main():
     except Exception as e:
         text = f"Не удалось прочитать файл ({os.path.basename(src)}): {e}"; readonly = True
 
-    if not text.strip():
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    if not text.strip() and readonly:
         text = f"(Файл {os.path.basename(src)} пустой или не содержит текста)"
     if len(text) > 3900:
         readonly = True

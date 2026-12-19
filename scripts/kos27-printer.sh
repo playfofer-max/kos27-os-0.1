@@ -1,5 +1,5 @@
 #!/bin/sh
-# KOS27 v20.1 Printer & Scanner Manager — Specialized for Panasonic KX-MB1500 (CUPS + mccgdi + SANE)
+# KOS27 v20.5 Printer & Scanner Manager — Specialized for Panasonic KX-MB1500 (CUPS + mccgdi + SANE)
 # Usage:
 #   kos27-printer.sh status
 #   kos27-printer.sh auto-setup
@@ -157,6 +157,16 @@ install_driver_archive() {
         bn=$(basename "${libf}")
         cp -f "${libf}" "/usr/local/lib/${bn}"
         chmod 644 "/usr/local/lib/${bn}"
+        case "${bn}" in
+            libsane-*.so*)
+                mkdir -p /usr/lib/x86_64-linux-gnu/sane /etc/sane.d
+                cp -f "${libf}" "/usr/lib/x86_64-linux-gnu/sane/${bn}"
+                chmod 644 "/usr/lib/x86_64-linux-gnu/sane/${bn}"
+                if [ -f /etc/sane.d/dll.conf ] && ! grep -qx "panamfs" /etc/sane.d/dll.conf 2>/dev/null; then
+                    echo "panamfs" >> /etc/sane.d/dll.conf 2>/dev/null || true
+                fi
+                ;;
+        esac
         LIB_CNT=$((LIB_CNT + 1))
     done < "${TMPD}/.libs"
     [ "${LIB_CNT}" -gt 0 ] && command -v ldconfig >/dev/null 2>&1 && ldconfig 2>/dev/null || true
@@ -183,7 +193,7 @@ do_auto_setup() {
     fi
 
     # If mccgdi PPD/filter not yet installed, check if archive is already sitting in Zagruzki/USB!
-    if ! find_kx1500_ppd >/dev/null 2>&1; then
+    if ! find_kx1500_ppd >/dev/null 2>&1 || ! has_mccgdi_filter; then
         ARC=$(find_driver_archive auto 2>/dev/null || true)
         if [ -n "${ARC}" ]; then
             install_driver_archive "${ARC}" >/dev/null 2>&1 || true

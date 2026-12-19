@@ -241,7 +241,7 @@ static void boot7_render_frame(int f, int total) {
         uint32_t tcol = boot7_scale_rgb(0x00F2F6FFu, txt_pct);
         boot7_draw_text_2x(cx - tw / 2, cy + 104, title, tcol);
 
-        const char* sub = "\251 KOS27 Operating System v20.1  |  HP ProBook 420 G2";
+        const char* sub = "\251 KOS27 Operating System v20.5  |  HP ProBook 420 G2";
         int sw = text_width(sub, 0);
         uint32_t scol = boot7_scale_rgb(0x006C829Cu, txt_pct);
         draw_text(cx - sw / 2, g_scr_h - 42, sub, scol, 0);

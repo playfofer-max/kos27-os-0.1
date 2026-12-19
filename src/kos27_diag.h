@@ -175,11 +175,11 @@ static void* diag_save_thread(void* arg) {
     pthread_mutex_lock(&g_diag_mtx);
     g_diag_saving = 0;
     if (ok) {
-        strcpy(g_diag_status, "\316\362\367\270\362 \361\356\365\360\340\355\270\355 \342 C:\\\\Diag_Report.txt!");
-        show_toast("\321\356\365\360\340\355\270\355 \356\362\367\270\362: C:\\\\Diag_Report.txt", 4);
+        strcpy(g_diag_status, "\316\362\367\270\362 \361\356\365\360\340\355\270\355 \342 C:\\Diag_Report.txt!");
+        show_toast("\321\356\365\360\340\355\270\355 \356\362\367\270\362: C:\\Diag_Report.txt", 4);
         play_sound_async("notify");
     } else {
-        strcpy(g_diag_status, "\316\370\350\341\352\340 \361\356\365\360\340\355\345\355\350\377 \356\362\367\270\362\340 C:\\\\Diag_Report.txt.");
+        strcpy(g_diag_status, "\316\370\350\341\352\340 \361\356\365\360\340\355\345\355\350\377 \356\362\367\270\362\340 C:\\Diag_Report.txt.");
         play_sound_async("error");
     }
     pthread_mutex_unlock(&g_diag_mtx);

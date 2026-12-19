@@ -29,6 +29,7 @@ static char g_av_status[144]     = "\302\361\362\340\342\374\362\345 \364\353\34
 
 /* Automatic USB Insertion Prompt Modal (with "Проверить (VirusTotal)" & "Пропустить"!) */
 static int  g_av_prompt_open   = 0;
+static _Atomic int g_av_prompt_need_focus = 0;
 static char g_av_prompt_letter = 'D';
 static char g_av_prompt_dev[32]   = "";
 static char g_av_prompt_mount[96] = "";
@@ -239,30 +240,77 @@ static void av_start_scan(const char* dir, const char* label) {
     kos_request_redraw();
 }
 
-static void av_quarantine_selected(void) {
-    char full[360] = "";
+typedef struct { char full[360]; int idx; } AvQuarArgs;
+static void* av_quarantine_thread(void* varg) {
+    AvQuarArgs* qa = (AvQuarArgs*)varg;
+    int ok = 0;
+    char out[192] = "";
+    if (g_headless) { ok = 1; }
+    else {
+        int pfd[2];
+        if (pipe2(pfd, O_CLOEXEC) == 0) {
+            pid_t pid = fork();
+            if (pid == 0) {
+                close(pfd[0]); dup2(pfd[1], 1); close(pfd[1]);
+                int dn = open("/dev/null", O_RDWR | O_CLOEXEC); if (dn >= 0) { dup2(dn,0); dup2(dn,2); close(dn); }
+                execlp("python3", "python3", "/usr/local/bin/kos27-av.py", "quarantine", qa->full, (char*)NULL);
+                _exit(127);
+            } else if (pid > 0) {
+                close(pfd[1]);
+                ssize_t nr = read(pfd[0], out, sizeof(out) - 1);
+                if (nr > 0) out[nr] = 0;
+                close(pfd[0]);
+                int st = 0;
+                if (waitpid(pid, &st, 0) > 0 && WIFEXITED(st) && WEXITSTATUS(st) == 0) ok = 1;
+            } else { close(pfd[0]); close(pfd[1]); }
+        }
+    }
+    int idx = qa->idx; free(qa);
+    size_t ol = strlen(out); while (ol > 0 && (out[ol-1]=='\n'||out[ol-1]=='\r')) out[--ol] = 0;
     pthread_mutex_lock(&g_av_mtx);
-    if (g_av_busy || g_av_cnt <= 0 || g_av_sel >= g_av_cnt) {
+    g_av_busy = 0;
+    if (ok) {
+        if (idx >= 0 && idx < g_av_cnt) {
+            int prev_st = g_av_items[idx].state;
+            g_av_items[idx].state = 0;
+            strcpy(g_av_items[idx].detail, "\316\301\305\307\302\320\305\306\305\315\316: \357\345\360\345\354\345\371\345\355\356 \342 \352\340\360\340\355\362\350\355 (chmod 000)");
+            if (prev_st == 2 && g_av_infected > 0) g_av_infected--;
+            else if (prev_st == 1 && g_av_warns > 0) g_av_warns--;
+        }
+        strcpy(g_av_status, "\324\340\351\353 \350\347\356\353\350\360\356\342\340\355 \342 \352\340\360\340\355\362\350\355 (/var/lib/kos27/quarantine).");
         pthread_mutex_unlock(&g_av_mtx);
+        g_need_fm_refresh = 1;
+        show_toast("\300\355\362\350\342\350\360\363\361: \364\340\351\353 \357\356\354\345\371\270\355 \342 \352\340\360\340\355\362\350\355!", 4);
+        play_sound_async("notify");
+    } else {
+        const char* er = (strncmp(out, "ERR|", 4) == 0) ? (out + 4) : "";
+        char ecp[112];
+        if (er[0]) utf8_to_cp1251(er, ecp, (int)sizeof(ecp));
+        else strcpy(ecp, "\315\345 \363\344\340\353\356\361\374 \357\345\360\345\354\345\361\362\350\362\374 \364\340\351\353 \342 \352\340\360\340\355\362\350\355 (\347\340\371\350\371\270\355 \356\362 \347\340\357\350\361\350?)");
+        snprintf(g_av_status, sizeof(g_av_status), "%.110s", ecp);
+        pthread_mutex_unlock(&g_av_mtx);
+        show_toast(ecp, 4);
         play_sound_async("error");
-        return;
     }
-    snprintf(full, sizeof(full), "%.176s/%.156s", g_av_target_dir, g_av_items[g_av_sel].raw_rel);
-    pthread_mutex_unlock(&g_av_mtx);
-    if (!g_headless) {
-        char* av[] = { "python3", "/usr/local/bin/kos27-av.py", "quarantine", full, NULL };
-        spawn_detached(av);
-    }
+    kos_request_redraw();
+    return NULL;
+}
+
+static void av_quarantine_selected(void) {
     pthread_mutex_lock(&g_av_mtx);
-    if (g_av_sel < g_av_cnt) {
-        g_av_items[g_av_sel].state = 0;
-        strcpy(g_av_items[g_av_sel].detail, "\316\301\305\307\302\320\305\306\305\315\316: \357\345\360\345\354\345\371\345\355\356 \342 \352\340\360\340\355\362\350\355 (chmod 000)");
-        if (g_av_infected > 0) g_av_infected--;
+    if (g_av_busy || g_av_cnt <= 0 || g_av_sel < 0 || g_av_sel >= g_av_cnt) {
+        pthread_mutex_unlock(&g_av_mtx); play_sound_async("error"); return;
     }
-    strcpy(g_av_status, "\324\340\351\353 \350\347\356\353\350\360\356\342\340\355 \342 \352\340\360\340\355\362\350\355 (/var/lib/kos27/quarantine).");
+    AvQuarArgs* qa = (AvQuarArgs*)calloc(1, sizeof(AvQuarArgs));
+    if (!qa) { pthread_mutex_unlock(&g_av_mtx); return; }
+    snprintf(qa->full, sizeof(qa->full), "%.176s/%.156s", g_av_target_dir, g_av_items[g_av_sel].raw_rel);
+    qa->idx = g_av_sel;
+    g_av_busy = 1;
+    strcpy(g_av_status, "\317\345\360\345\354\345\371\345\355\350\345 \364\340\351\353\340 \342 \352\340\360\340\355\362\350\355...");
     pthread_mutex_unlock(&g_av_mtx);
-    show_toast("\300\355\362\350\342\350\360\363\361: \363\343\360\356\347\340 \357\356\354\345\371\345\355\340 \342 \352\340\360\340\355\362\350\355!", 4);
-    play_sound_async("notify");
+    pthread_t th;
+    if (pthread_create(&th, NULL, av_quarantine_thread, qa) == 0) pthread_detach(th);
+    else { free(qa); pthread_mutex_lock(&g_av_mtx); g_av_busy = 0; pthread_mutex_unlock(&g_av_mtx); }
     kos_request_redraw();
 }
 
@@ -307,6 +355,7 @@ static void av_on_drives_updated(const ExtDrive* drives, int cnt) {
     }
     if (new_idx >= 0 && !g_av_busy) {
         g_av_prompt_open   = 1;
+        g_av_prompt_need_focus = 1;
         g_av_prompt_letter = drives[new_idx].letter;
         snprintf(g_av_prompt_dev,   sizeof(g_av_prompt_dev),   "%.30s", drives[new_idx].dev);
         snprintf(g_av_prompt_mount, sizeof(g_av_prompt_mount), "%.90s", drives[new_idx].mount);

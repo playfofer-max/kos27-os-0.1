@@ -97,7 +97,7 @@ static void* prn_status_thread(void* arg) {
 
 static void prn_refresh_ex(int keep_status) {
     pthread_mutex_lock(&g_prn_mtx);
-    if (g_prn_busy) { pthread_mutex_unlock(&g_prn_mtx); return; }
+    if (g_prn_busy) { pthread_mutex_unlock(&g_prn_mtx); show_toast("\317\360\350\355\362\345\360 \363\346\345 \347\340\355\377\362, \357\356\344\356\346\344\350\362\345 \347\340\342\345\360\370\345\355\350\377 \347\340\344\340\367\350...", 3); play_sound_async("error"); return; }
     g_prn_busy = 1;
     pthread_mutex_unlock(&g_prn_mtx);
     pthread_t th;
@@ -145,6 +145,7 @@ static void* prn_action_thread(void* varg) {
             } else { close(pfd[0]); close(pfd[1]); }
         }
     }
+    int was_scan = (strcmp(a->cmd, "scan") == 0);
     free(a);
 
     const char* msg_raw = out;
@@ -159,6 +160,7 @@ static void* prn_action_thread(void* varg) {
     snprintf(g_prn_status, sizeof(g_prn_status), "%.140s", msg_cp);
     g_prn_busy = 0;
     pthread_mutex_unlock(&g_prn_mtx);
+    if (ok && was_scan) g_need_fm_refresh = 1;
     show_toast(msg_cp, 4);
     play_sound_async(ok ? "ding" : "error");
     kos_request_redraw();

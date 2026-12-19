@@ -9,6 +9,7 @@ mkdir -p "${XDG_RUNTIME_DIR}"
 /usr/local/bin/kos27-xorg-prep.sh 2>/dev/null || true
 
 SESS=$(mktemp /tmp/kos27_happ_sess_XXXXXX.sh)
+trap 'rm -f "${SESS}" 2>/dev/null || true' EXIT
 cat > "${SESS}" << 'EOF'
 #!/bin/sh
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin

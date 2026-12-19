@@ -1,5 +1,5 @@
 #!/bin/sh
-# KOS27 v20.1 Bulletproof Audio Init for HP ProBook 420 G2 (Guarantees Sound During Setup & Desktop!)
+# KOS27 v20.5 Bulletproof Audio Init for HP ProBook 420 G2 (Guarantees Sound During Setup & Desktop!)
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export HOME=/var/lib/kos27
 export XDG_RUNTIME_DIR=/tmp/runtime-kos27
@@ -62,9 +62,22 @@ pcm.kos27_dmix {
         buffer_size 16384
     }
 }
+pcm.kos27_dsnoop {
+    type dsnoop
+    ipc_key 102428
+    ipc_perm 0666
+    slave {
+        pcm "hw:${CARD},0"
+    }
+}
+pcm.kos27_duplex {
+    type asym
+    playback.pcm "kos27_dmix"
+    capture.pcm "kos27_dsnoop"
+}
 pcm.!default {
     type plug
-    slave.pcm "kos27_dmix"
+    slave.pcm "kos27_duplex"
 }
 ctl.!default {
     type hw
@@ -100,6 +113,7 @@ done
 # If PulseAudio started but ONLY has auto_null (common on early boot before udev settles!), attach real PCH card directly!
 if pactl info >/dev/null 2>&1 && [ -z "${REAL_SINK}" ]; then
     pactl load-module module-alsa-sink device="plughw:${CARD},0" sink_name="kos27_analog" >/dev/null 2>&1 || true
+    pactl load-module module-alsa-source device="plughw:${CARD},0" source_name="kos27_mic" >/dev/null 2>&1 || true
     sleep 0.3
     REAL_SINK=$(pactl list short sinks 2>/dev/null | awk '$2 != "auto_null" {print $2; exit}')
 fi

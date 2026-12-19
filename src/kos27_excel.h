@@ -15,6 +15,7 @@ typedef struct {
     char   path[260];
     char   name[64];
     char   status[96];
+    int    dirty, close_warn;
 } ExcelState;
 
 static ExcelState g_xls;
@@ -272,14 +273,14 @@ static void xls_load_demo(void) {
     strcpy(g_xls.raw[3][0], "\322\360\340\355\361\357\356\360\362");       strcpy(g_xls.raw[3][1], "20"); strcpy(g_xls.raw[3][2], "55");   strcpy(g_xls.raw[3][3], "=B4*C4");
     strcpy(g_xls.raw[4][0], "\310\322\316\303\316:");          strcpy(g_xls.raw[4][1], "=SUM(B2:B4)"); strcpy(g_xls.raw[4][3], "=SUM(D2:D4)");
     strcpy(g_xls.raw[5][0], "\321\360\345\344\355\345\345:");        strcpy(g_xls.raw[5][3], "=AVG(D2:D4)");
-    g_xls.cur_r = 1; g_xls.cur_c = 0; g_xls.scroll_r = 0;
+    g_xls.cur_r = 1; g_xls.cur_c = 0; g_xls.scroll_r = 0; g_xls.dirty = 0; g_xls.close_warn = 0;
     xls_recalc();
     strcpy(g_xls.status, "\307\340\343\360\363\346\345\355 \357\360\350\354\345\360 \362\340\341\353\350\366\373 \361 \364\356\360\354\363\353\340\354\350 (=B2*C2, =SUM, =AVG).");
 }
 
 static void xls_new_blank(void) {
     memset(g_xls.raw, 0, sizeof(g_xls.raw));
-    g_xls.cur_r = 0; g_xls.cur_c = 0; g_xls.scroll_r = 0;
+    g_xls.cur_r = 0; g_xls.cur_c = 0; g_xls.scroll_r = 0; g_xls.dirty = 0; g_xls.close_warn = 0;
     xls_recalc();
     strcpy(g_xls.status, "\321\356\347\344\340\355 \357\363\361\362\356\351 \353\350\361\362. \302\342\356\344\350\362\345 \362\345\352\361\362, \367\350\361\353\340 \350\353\350 \364\356\360\354\363\353\373 (=SUM(A1:A5)).");
     play_sound_async("click");
@@ -322,6 +323,7 @@ static int xls_save_file(void) {
         }
         unlink(tsv);
         if (ok) {
+            g_xls.dirty = 0; g_xls.close_warn = 0;
             snprintf(g_xls.status, sizeof(g_xls.status), "\321\356\365\360\340\355\345\355\356 Excel (.xlsx): %.42s", g_xls.name);
             play_sound_async("ding");
             return 1;
@@ -362,6 +364,7 @@ static int xls_save_file(void) {
         play_sound_async("error");
         return 0;
     }
+    g_xls.dirty = 0; g_xls.close_warn = 0;
     snprintf(g_xls.status, sizeof(g_xls.status), "\321\356\365\360\340\355\345\355\356: %.48s", g_xls.name);
     play_sound_async("ding");
     return 1;
@@ -370,9 +373,9 @@ static int xls_save_file(void) {
 static int xls_open_path(const char* full_path, const char* display_name) {
     memset(g_xls.raw, 0, sizeof(g_xls.raw));
     g_xls.inited = 1;
-    g_xls.cur_r = 0; g_xls.cur_c = 0; g_xls.scroll_r = 0;
+    g_xls.cur_r = 0; g_xls.cur_c = 0; g_xls.scroll_r = 0; g_xls.dirty = 0; g_xls.close_warn = 0;
     snprintf(g_xls.path, sizeof(g_xls.path), "%.256s", full_path);
-    snprintf(g_xls.name, sizeof(g_xls.name), "%.60s", display_name ? display_name : "Tablica.xlsx");
+    utf8_to_cp1251(display_name ? display_name : "Tablica.xlsx", g_xls.name, (int)sizeof(g_xls.name));
 
     if (has_ext_ci(full_path, ".xlsx") && !g_headless) {
         int pfd[2];

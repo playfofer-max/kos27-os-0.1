@@ -20,7 +20,7 @@ export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 apt-get install -y -qq debootstrap parted dosfstools e2fsprogs grub2-common grub-pc-bin grub-efi-amd64-bin curl tar
 
-echo "=== [2/7] Создание образа KOS27 v20.1 (${IMG_SIZE_MB} МБ, авто-расширение до 500 ГБ / 2 ТБ!) ==="
+echo "=== [2/7] Создание образа KOS27 v20.5 (${IMG_SIZE_MB} МБ, авто-расширение до 500 ГБ / 2 ТБ!) ==="
 rm -f "${IMG_NAME}"
 truncate -s "${IMG_SIZE_MB}M" "${IMG_NAME}"
 parted -s "${IMG_NAME}" mklabel msdos
@@ -196,7 +196,7 @@ if [ -f /etc/systemd/system/happd.service ] || [ -f /lib/systemd/system/happd.se
 fi
 HAPP_EOF
 
-echo "=== [5/7] Сборка оболочки KOS27 v20.1 (3D Intel HD 5500 + Steam + Wine + Java/TLauncher) ==="
+echo "=== [5/7] Сборка оболочки KOS27 v20.5 (3D Intel HD 5500 + Steam + Wine + Java/TLauncher) ==="
 mkdir -p "${MNT}/usr/share/kos27/sounds" "${MNT}/var/lib/kos27/drive_c/Zagruzki" "${MNT}/var/lib/kos27/drive_c/Rabochiy_stol" "${MNT}/tmp/kos_src"
 ln -sfn /var/lib/kos27/drive_c/Zagruzki "${MNT}/home/kosuser/Downloads"
 chmod 755 "${MNT}/var/lib/kos27" "${MNT}/var/lib/kos27/drive_c"
@@ -272,6 +272,11 @@ tmpfs /tmp tmpfs defaults,nosuid,nodev,size=512M 0 0
 tmpfs /var/log tmpfs defaults,nosuid,nodev,noexec,size=64M 0 0
 EOF
 echo "kos27" > "${MNT}/etc/hostname"
+cat > "${MNT}/etc/hosts" << 'EOF'
+127.0.0.1 localhost
+127.0.1.1 kos27
+::1       localhost ip6-localhost ip6-loopback
+EOF
 
 # OS-level speed tuning: RAM-only logs, fewer USB writes, disable useless Debian background timers
 mkdir -p "${MNT}/etc/systemd/journald.conf.d" "${MNT}/etc/systemd/system.conf.d" "${MNT}/etc/systemd/logind.conf.d" "${MNT}/etc/sysctl.d"
@@ -307,7 +312,7 @@ cat > "${MNT}/etc/udev/rules.d/69-kos27-hdd.rules" << 'EOF'
 ACTION=="add|change", KERNEL=="sd[a-z]", ATTR{queue/rotational}=="1", ATTR{removable}=="0", ATTR{queue/scheduler}="bfq", ATTR{queue/read_ahead_kb}="1024", ATTR{queue/nr_requests}="64", RUN+="/usr/local/bin/kos27-hdd-tune.sh"
 EOF
 cat > "${MNT}/etc/udev/rules.d/70-kos27-printer.rules" << 'EOF'
-ACTION=="add", SUBSYSTEM=="usb", ATTR{idVendor}=="04da", RUN+="/usr/local/bin/kos27-printer.sh auto-setup"
+ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="04da", RUN+="/usr/local/bin/kos27-printer.sh auto-setup"
 EOF
 cat > "${MNT}/lib/systemd/system-sleep/kos27-hdd-resume" << 'EOF'
 #!/bin/sh
@@ -361,7 +366,7 @@ insmod ext2
 insmod fat
 insmod search_fs_uuid
 
-menuentry "KOS27 v20.1 (HP ProBook - Intel HD 5500 3D Graphics)" {
+menuentry "KOS27 v20.5 (HP ProBook - Intel HD 5500 3D Graphics)" {
     search --no-floppy --fs-uuid --set=root ${ROOT_UUID}
     if [ "\$grub_platform" = "efi" ]; then
         insmod efi_gop
@@ -374,7 +379,7 @@ menuentry "KOS27 v20.1 (HP ProBook - Intel HD 5500 3D Graphics)" {
     initrd /boot/${INITRD}
 }
 
-menuentry "KOS27 v20.1 (External HDMI / VGA High-Res - Full HD / 2K / 4K)" {
+menuentry "KOS27 v20.5 (External HDMI / VGA High-Res - Full HD / 2K / 4K)" {
     search --no-floppy --fs-uuid --set=root ${ROOT_UUID}
     if [ "\$grub_platform" = "efi" ]; then
         insmod efi_gop
@@ -387,7 +392,7 @@ menuentry "KOS27 v20.1 (External HDMI / VGA High-Res - Full HD / 2K / 4K)" {
     initrd /boot/${INITRD}
 }
 
-menuentry "KOS27 v20.1 (Safe Graphics / VESA-UEFI 2D)" {
+menuentry "KOS27 v20.5 (Safe Graphics / VESA-UEFI 2D)" {
     search --no-floppy --fs-uuid --set=root ${ROOT_UUID}
     insmod all_video
     set gfxpayload=1024x768x32,1024x768,auto
@@ -415,4 +420,4 @@ rm -rf "${APT_CACHE}" 2>/dev/null || true
 sync
 df -h "${MNT}" || true
 ls -lh "${IMG_NAME}"
-echo "ГОТОВО! Образ ${IMG_NAME} (v20.1 Ultra-Low-Power + BSOD + 3D + HDMI/VGA) успешно собран!"
+echo "ГОТОВО! Образ ${IMG_NAME} (v20.5 Ultra-Low-Power + BSOD + 3D + HDMI/VGA) успешно собран!"

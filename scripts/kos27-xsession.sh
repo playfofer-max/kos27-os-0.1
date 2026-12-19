@@ -14,7 +14,7 @@ WM_PID=$!
 
 GPU_FLAGS="--disable-gpu"
 if [ -e /dev/dri/card0 ] && ! grep -qw nomodeset /proc/cmdline 2>/dev/null; then
-    GPU_FLAGS="--ignore-gpu-blocklist --enable-gpu-rasterization --enable-zero-copy --enable-features=VaapiVideoDecoder,VaapiIgnoreDriverChecks --renderer-process-limit=4"
+    GPU_FLAGS="--ignore-gpu-blocklist --enable-gpu-rasterization --enable-features=VaapiVideoDecoder,VaapiIgnoreDriverChecks --disable-features=UseChromeOSDirectVideoDecoder --renderer-process-limit=4"
 fi
 
 mkdir -p /tmp/kos27_chrome_cache /var/lib/kos27/browser_profile /var/lib/kos27/drive_c/Zagruzki
@@ -23,7 +23,8 @@ if id -u kosuser >/dev/null 2>&1; then
     chmod 755 /var/lib/kos27 /var/lib/kos27/drive_c 2>/dev/null || true
     chgrp kosuser /var/lib/kos27/drive_c/Zagruzki 2>/dev/null || true
     chmod 2775 /var/lib/kos27/drive_c/Zagruzki 2>/dev/null || true
-    chown -R kosuser:kosuser /tmp/kos27_chrome_cache /var/lib/kos27/browser_profile 2>/dev/null || true
+    [ "$(stat -c '%U' /tmp/kos27_chrome_cache 2>/dev/null)" = "kosuser" ] || chown -R kosuser:kosuser /tmp/kos27_chrome_cache 2>/dev/null || true
+    [ "$(stat -c '%U' /var/lib/kos27/browser_profile 2>/dev/null)" = "kosuser" ] || chown -R kosuser:kosuser /var/lib/kos27/browser_profile 2>/dev/null || true
     xhost +SI:localuser:kosuser >/dev/null 2>&1 || true
     PS_ENV=""
     [ "$(cat /tmp/kos27_audio_backend 2>/dev/null)" = "pulse" ] && PS_ENV="PULSE_SERVER=tcp:127.0.0.1"

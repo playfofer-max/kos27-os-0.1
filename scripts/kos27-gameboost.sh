@@ -1,5 +1,5 @@
 #!/bin/sh
-# KOS27 v20.1 Game Boost — Precision Intel Core i5-5200U (Broadwell-U 2.7 GHz) + HD 5500 (900 MHz) Tuning
+# KOS27 v20.5 Game Boost — Precision Intel Core i5-5200U (Broadwell-U 2.7 GHz) + HD 5500 (900 MHz) Tuning
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 CMD="${1:-status}"
@@ -30,6 +30,9 @@ if [ "${CMD}" = "on" ]; then
     # 1. CPU Performance Governor on all 4 threads of Intel Core i5-5200U
     for g in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do
         [ -w "${g}" ] && echo performance > "${g}" 2>/dev/null || true
+    done
+    for epp in /sys/devices/system/cpu/cpu*/cpufreq/energy_performance_preference; do
+        [ -w "${epp}" ] && echo performance > "${epp}" 2>/dev/null || true
     done
 
     # 2. Intel P-State Turbo Boost ON (2.7 GHz) + high minimum floor (70% ~ 1.9 GHz)
@@ -69,7 +72,10 @@ if [ "${CMD}" = "off" ]; then
             echo powersave > "${g}" 2>/dev/null || echo schedutil > "${g}" 2>/dev/null || true
         fi
     done
-    [ -w /sys/devices/system/cpu/intel_pstate/min_perf_pct ] && echo 18 > /sys/devices/system/cpu/intel_pstate/min_perf_pct 2>/dev/null || true
+    for epp in /sys/devices/system/cpu/cpu*/cpufreq/energy_performance_preference; do
+        [ -w "${epp}" ] && echo balance_performance > "${epp}" 2>/dev/null || true
+    done
+    [ -w /sys/devices/system/cpu/intel_pstate/min_perf_pct ] && echo 30 > /sys/devices/system/cpu/intel_pstate/min_perf_pct 2>/dev/null || true
     if [ -w /sys/class/drm/card0/gt_min_freq_mhz ] && [ -r "${GPU_ORIG}" ]; then
         ORIG_MHZ=$(cat "${GPU_ORIG}" 2>/dev/null || true)
         [ -n "${ORIG_MHZ}" ] && echo "${ORIG_MHZ}" > /sys/class/drm/card0/gt_min_freq_mhz 2>/dev/null || true

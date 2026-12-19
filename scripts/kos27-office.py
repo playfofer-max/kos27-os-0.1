@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-KOS27 v20.1 Office Helper — Real Microsoft Excel (.xlsx) & PowerPoint (.pptx) Reader/Writer
+KOS27 v20.5 Office Helper — Real Microsoft Excel (.xlsx) & PowerPoint (.pptx) Reader/Writer
 Stdlib-only (zipfile + xml.etree.ElementTree), ZIP-bomb capped, atomic & exclusive creation.
 Usage:
   kos27-office.py xlsx-load <path.xlsx>
@@ -10,6 +10,7 @@ Usage:
   kos27-office.py pptx-save <path.pptx> <kpt_cp1251_file>
   kos27-office.py pptx-new  <path.pptx>
 """
+import math
 import os
 import re
 import sys
@@ -98,18 +99,23 @@ def build_xlsx_bytes(cells: list) -> dict:
         for c, txt in sorted(rows_map[r], key=lambda x: x[0]):
             ref = f"{idx_to_col(c)}{r + 1}"
             if txt.startswith("="):
-                expr = xml_esc(txt[1:])
+                raw_f = txt[1:]
+                for ru_fn, en_fn in (
+                    ("СУММ(", "SUM("), ("СРЗНАЧ(", "AVERAGE("), ("AVG(", "AVERAGE("),
+                    ("МИН(", "MIN("), ("МАКС(", "MAX("), ("СЧЁТ(", "COUNT("), ("СЧЕТ(", "COUNT("),
+                ):
+                    raw_f = re.sub(re.escape(ru_fn), en_fn, raw_f, flags=re.I)
+                expr = xml_esc(raw_f)
                 c_xmls.append(f'<c r="{ref}"><f>{expr}</f></c>')
             else:
                 norm = txt.replace(",", ".")
-                try:
-                    float(norm)
-                    is_num = (
-                        norm not in ("inf", "-inf", "+inf", "nan", "-nan", "+nan")
-                        and not (len(norm) > 1 and norm[0] == "0" and norm[1].isdigit())
-                    )
-                except ValueError:
-                    is_num = False
+                is_num = False
+                if "_" not in norm and not (len(norm) > 1 and norm[0] == "0" and norm[1].isdigit()):
+                    try:
+                        fv = float(norm)
+                        is_num = math.isfinite(fv)
+                    except ValueError:
+                        is_num = False
                 if is_num:
                     c_xmls.append(f'<c r="{ref}"><v>{xml_esc(norm)}</v></c>')
                 else:

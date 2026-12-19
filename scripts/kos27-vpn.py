@@ -24,7 +24,7 @@ def b64_decode_str(s: str) -> str:
 def resolve_subscription(link: str) -> str:
     if not (link.startswith("http://") or link.startswith("https://")):
         return link
-    req = urllib.request.Request(link, headers={"User-Agent": "KOS27-VPN/20.1"})
+    req = urllib.request.Request(link, headers={"User-Agent": "KOS27-VPN/20.5"})
     with urllib.request.urlopen(req, timeout=10) as resp:
         raw = resp.read(524288).decode("utf-8", errors="ignore").strip()
     schemes = ("vless://", "vmess://", "trojan://", "ss://", "hysteria2://", "hy2://")
@@ -134,9 +134,12 @@ def parse_link(raw_link: str):
                 cred = b64_decode_str(cred)
         else:
             dec = b64_decode_str(body)
+            if "@" not in dec:
+                raise ValueError("Неверный формат Shadowsocks (отсутствует @host:port)")
             cred, hp = dec.rsplit("@", 1)
         if ":" not in cred: raise ValueError("Неверный формат Shadowsocks (ожидается method:password)")
         method, pwd = cred.split(":", 1)
+        if ":" not in hp: raise ValueError("Неверный адрес или порт Shadowsocks")
         if hp.startswith("["):
             host, port_s = hp.rsplit(":", 1)
             host = host.strip("[]")
@@ -218,8 +221,12 @@ def stop_vpn():
     if os.path.exists(PID_FILE):
         try:
             with open(PID_FILE, encoding="utf-8") as _pf: pid = int(_pf.read().strip())
-            os.kill(pid, signal.SIGTERM)
-            time.sleep(0.3)
+            comm_p = f"/proc/{pid}/comm"
+            if os.path.isfile(comm_p):
+                with open(comm_p, encoding="utf-8", errors="ignore") as _cf:
+                    if "sing-box" in _cf.read():
+                        os.kill(pid, signal.SIGTERM)
+                        time.sleep(0.3)
         except Exception:
             pass
         try: os.remove(PID_FILE)
@@ -274,7 +281,8 @@ def main():
             print(f"ERR|{e}")
             sys.exit(1)
         cfg = build_singbox_config(out)
-        with open(CFG_FILE, "w", encoding="utf-8") as f:
+        cfd = os.open(CFG_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(cfd, "w", encoding="utf-8") as f:
             json.dump(cfg, f, indent=2)
         if not os.path.exists(SING_BIN):
             print("ERR|Ядро VPN (sing-box) не найдено")
@@ -289,6 +297,8 @@ def main():
             f.write(str(proc.pid))
         time.sleep(1.2)
         if proc.poll() is not None:
+            try: os.remove(PID_FILE)
+            except Exception: pass
             err_hint = "Ошибка запуска sing-box"
             if os.path.exists(LOG_FILE):
                 with open(LOG_FILE, encoding="utf-8", errors="ignore") as _lf: lines = [l.strip() for l in _lf.read().splitlines() if l.strip()]

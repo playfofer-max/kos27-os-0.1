@@ -185,7 +185,7 @@ static void kosrar_open_archive(const char* full_path, const char* display_name)
     pthread_mutex_lock(&g_rar_mtx);
     if (g_rar_busy) { pthread_mutex_unlock(&g_rar_mtx); return; }
     snprintf(g_rar_path, sizeof(g_rar_path), "%.250s", full_path);
-    snprintf(g_rar_title, sizeof(g_rar_title), "%.60s", display_name);
+    utf8_to_cp1251(display_name, g_rar_title, (int)sizeof(g_rar_title));
     g_rar_cnt = 0; g_rar_sel = 0; g_rar_scroll = 0; g_rar_busy = 1;
     strcpy(g_rar_status, "\327\362\345\355\350\345 \356\343\353\340\342\353\345\355\350\377 \340\360\365\350\342\340 KOSRAR...");
     char* copy = strdup(g_rar_path);

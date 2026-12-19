@@ -18,7 +18,7 @@ WM_PID=$!
 
 xhost +SI:localuser:kosuser >/dev/null 2>&1 || true
 PS_ENV=""; [ "$(cat /tmp/kos27_audio_backend 2>/dev/null)" = "pulse" ] && PS_ENV="PULSE_SERVER=tcp:127.0.0.1 "
-su - kosuser -c "DISPLAY=:0 ${PS_ENV}LANG=ru_RU.UTF-8 /usr/games/steam" >/var/log/kos27-steam.log 2>&1 || true
+su - kosuser -c "DISPLAY=${DISPLAY:-:0} ${PS_ENV}MESA_GLTHREAD=true LANG=ru_RU.UTF-8 /usr/games/steam" >/var/log/kos27-steam.log 2>&1 || true
 
 kill "${WM_PID}" 2>/dev/null || true
 EOF

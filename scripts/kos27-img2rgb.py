@@ -7,11 +7,11 @@ def main():
         sys.exit(1)
     src, dst = sys.argv[1], sys.argv[2]
     try:
-        from PIL import Image
+        from PIL import Image, ImageOps
     except ImportError:
         sys.exit(2)
     try:
-        im = Image.open(src)
+        im = ImageOps.exif_transpose(Image.open(src))
         if getattr(im, "is_animated", False):
             im.seek(0)
         if im.mode in ("RGBA", "LA", "P"):

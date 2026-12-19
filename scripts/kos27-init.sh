@@ -1,5 +1,5 @@
 #!/bin/sh
-# Fast-Boot Silent KOS27 v20.1 Launcher — Instant Splash + Parallel Init + Live X11 Desktop
+# Fast-Boot Silent KOS27 v20.5 Launcher — Instant Splash + Parallel Init + Live X11 Desktop
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export HOME=/var/lib/kos27
 export XDG_RUNTIME_DIR=/tmp/runtime-kos27
@@ -56,7 +56,10 @@ setterm -cursor off -blank 0 -powerdown 0 </dev/tty1 >/dev/tty1 2>/dev/null || t
   for g in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do
       [ -w "${g}" ] && echo powersave > "${g}" 2>/dev/null || true
   done
-  [ -w /sys/devices/system/cpu/intel_pstate/min_perf_pct ] && echo 18 > /sys/devices/system/cpu/intel_pstate/min_perf_pct 2>/dev/null || true
+  for epp in /sys/devices/system/cpu/cpu*/cpufreq/energy_performance_preference; do
+      [ -w "${epp}" ] && echo balance_performance > "${epp}" 2>/dev/null || true
+  done
+  [ -w /sys/devices/system/cpu/intel_pstate/min_perf_pct ] && echo 30 > /sys/devices/system/cpu/intel_pstate/min_perf_pct 2>/dev/null || true
   /usr/local/bin/kos27-autoresize.sh >/var/log/kos27-resize.log 2>&1 || true
 ) &
 

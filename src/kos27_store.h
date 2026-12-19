@@ -197,7 +197,7 @@ static void store_install_found_deb(void) {
         store_install_deb_path(found);
     } else {
         pthread_mutex_lock(&g_store_mtx);
-        strcpy(g_store_status, "\315\345 \355\340\351\344\345\355 .deb \364\340\351\353 \342 C:\\\\Zagruzki \350\353\350 \355\340 \360\340\341\356\367\345\354 \361\362\356\353\345.");
+        strcpy(g_store_status, "\315\345 \355\340\351\344\345\355 .deb \364\340\351\353 \342 C:\\Zagruzki \350\353\350 \355\340 \360\340\341\356\367\345\354 \361\362\356\353\345.");
         pthread_mutex_unlock(&g_store_mtx);
         play_sound_async("error");
         kos_request_redraw();

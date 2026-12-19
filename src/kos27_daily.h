@@ -166,18 +166,40 @@ static void ext_drives_scan(void) {
 typedef struct { char mount[64]; char letter; } EjectArgs;
 static void* ext_eject_thread(void* varg) {
     EjectArgs* a = (EjectArgs*)varg;
-    pid_t pid = fork();
-    if (pid == 0) {
-        int dn = open("/dev/null", O_RDWR | O_CLOEXEC); if (dn >= 0) { dup2(dn,0); dup2(dn,1); dup2(dn,2); close(dn); }
-        execl("/usr/local/bin/kos27-disks.sh", "kos27-disks.sh", "eject", a->mount, (char*)NULL);
-        _exit(127);
-    } else if (pid > 0) {
-        int st = 0; waitpid(pid, &st, 0);
+    int ok = 0;
+    char out[160] = "";
+    int pfd[2];
+    if (pipe2(pfd, O_CLOEXEC) == 0) {
+        pid_t pid = fork();
+        if (pid == 0) {
+            close(pfd[0]); dup2(pfd[1], 1); close(pfd[1]);
+            int dn = open("/dev/null", O_RDWR | O_CLOEXEC); if (dn >= 0) { dup2(dn,0); dup2(dn,2); close(dn); }
+            execl("/usr/local/bin/kos27-disks.sh", "kos27-disks.sh", "eject", a->mount, (char*)NULL);
+            _exit(127);
+        } else if (pid > 0) {
+            close(pfd[1]);
+            ssize_t nr = read(pfd[0], out, sizeof(out) - 1);
+            if (nr > 0) out[nr] = 0;
+            close(pfd[0]);
+            int st = 0;
+            if (waitpid(pid, &st, 0) > 0 && WIFEXITED(st) && WEXITSTATUS(st) == 0) ok = 1;
+        } else { close(pfd[0]); close(pfd[1]); }
     }
-    char msg[80]; snprintf(msg, sizeof(msg), "\304\350\361\352 %c: \341\345\347\356\357\340\361\355\356 \350\347\342\353\345\367\270\355.", a->letter);
+    char lt = a->letter;
     free(a);
-    show_toast(msg, 3);
-    play_sound_async("ding");
+    size_t ol = strlen(out); while (ol > 0 && (out[ol-1]=='\n'||out[ol-1]=='\r')) out[--ol] = 0;
+    char msg[96];
+    if (ok) {
+        snprintf(msg, sizeof(msg), "\304\350\361\352 %c: \341\345\347\356\357\340\361\355\356 \350\347\342\353\345\367\270\355 - \354\356\346\355\356 \342\373\355\350\354\340\362\374 USB.", lt);
+        show_toast(msg, 4);
+        play_sound_async("ding");
+    } else {
+        const char* err = (strncmp(out, "ERR|", 4) == 0) ? (out + 4) : "";
+        if (err[0]) utf8_to_cp1251(err, msg, (int)sizeof(msg));
+        else snprintf(msg, sizeof(msg), "\304\350\361\352 %c: \347\340\355\377\362! \307\340\352\360\356\351\362\345 \364\340\351\353\373 \355\340 \364\353\345\370\352\345.", lt);
+        show_toast(msg, 4);
+        play_sound_async("error");
+    }
     ext_drives_scan();
     return NULL;
 }
@@ -220,7 +242,7 @@ static void trash_refresh(void) {
         g_trash_cnt++;
     }
     closedir(d);
-    if (g_trash_sel >= g_trash_cnt) g_trash_sel = 0;
+    if (g_trash_sel >= g_trash_cnt) g_trash_sel = g_trash_cnt > 0 ? (g_trash_cnt - 1) : 0;
 }
 
 /* Shared safe exclusive file copy (64 KiB buffer, O_EXCL prevents clobber, ALWAYS closes both FILE* + fsync!)
@@ -360,7 +382,7 @@ static void trash_empty_all(void) {
 #define MED_MAX 24
 typedef struct { char name[52], full[256]; int is_video; } MediaTrack;
 static MediaTrack g_med_list[MED_MAX];
-static int   g_med_cnt = 0, g_med_sel = 0, g_med_playing = 0;
+static int   g_med_cnt = 0, g_med_sel = 0, g_med_scroll = 0, g_med_playing = 0;
 static _Atomic pid_t g_med_pid = -1;
 static char  g_med_status[88] = "\302\373\341\345\360\350\362\345 \354\363\347\373\352\363 (.mp3/.wav) \350\353\350 \342\350\344\345\356 (.mp4/.mkv) \350 \355\340\346\354\350\362\345 \253\310\343\360\340\362\374\273.";
 
@@ -390,7 +412,7 @@ static void media_scan_dir(const char* dir) {
         int av = is_audio_ext(e->d_name), vv = is_video_ext(e->d_name);
         if (!av && !vv) continue;
         MediaTrack* t = &g_med_list[g_med_cnt++];
-        snprintf(t->name, sizeof(t->name), "%.50s", e->d_name);
+        utf8_to_cp1251(e->d_name, t->name, (int)sizeof(t->name));
         snprintf(t->full, sizeof(t->full), "%.120s/%.130s", dir, e->d_name);
         t->is_video = vv ? 1 : 0;
     }
@@ -492,7 +514,8 @@ static void media_play_direct(const char* full_path, const char* display_name) {
     media_stop();
     media_spawn_audio_player(full_path);
     g_med_playing = 1;
-    snprintf(g_med_status, sizeof(g_med_status), "\310\343\360\340\345\362: %.56s", display_name ? display_name : full_path);
+    char nm_cp[64]; utf8_to_cp1251(display_name ? display_name : full_path, nm_cp, (int)sizeof(nm_cp));
+    snprintf(g_med_status, sizeof(g_med_status), "\310\343\360\340\345\362: %.56s", nm_cp);
 }
 
 /* ---------------- 5. Internal HDD/SSD Installer (Supports 500 GB / 1 TB / 2 TB Disks!) ---------------- */

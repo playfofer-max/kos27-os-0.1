@@ -52,6 +52,7 @@ static int g_ctx_icon   = -1;
 static int g_ctx_hover  = -1;
 static int g_ctx_shover = -1;
 static int g_lnk_dlg_open = 0;
+static int g_tb_ctx_open = 0;
 
 /* Universal Modal Input Dialog (Rename / Save As for Notepad, Excel, PowerPoint!) */
 enum InpDlgMode {
@@ -59,7 +60,8 @@ enum InpDlgMode {
     INP_RENAME_DESK = 1,
     INP_SAVEAS_NOTEPAD = 2,
     INP_SAVEAS_EXCEL = 3,
-    INP_SAVEAS_PPT = 4
+    INP_SAVEAS_PPT = 4,
+    INP_RENAME_FM = 5
 };
 static int  g_inp_mode = 0;
 static int  g_inp_dir_idx = 0; /* 0=C:\, 1=Rabochiy_stol, 2=Zagruzki */
@@ -665,6 +667,54 @@ static void inp_dlg_commit(void) {
         show_toast("\324\340\351\353 \357\345\360\345\350\354\345\355\356\342\340\355.", 3);
         play_sound_async("ding"); g_need_redraw = 1; return;
     }
+    if (g_inp_mode == INP_RENAME_FM) {
+        int fi = g_inp_target_idx;
+        if (fi < 0 || fi >= g_fm_ecnt) { g_inp_mode = 0; return; }
+        const char* old_raw = g_fm_entries[fi].raw_name[0] ? g_fm_entries[fi].raw_name : g_fm_entries[fi].name;
+        char oldp[320], newp[320];
+        snprintf(oldp, sizeof(oldp), "%.175s/%.126s", g_fm_cur_dir, old_raw);
+        snprintf(newp, sizeof(newp), "%.175s/%.126s", g_fm_cur_dir, name_u8);
+        if (strcmp(oldp, newp) == 0) { g_inp_mode = 0; g_need_redraw = 1; return; }
+        if (renameat2(AT_FDCWD, oldp, AT_FDCWD, newp, RENAME_NOREPLACE) != 0) {
+            strcpy(g_inp_err, (errno == EEXIST) ? "\324\340\351\353 \361 \362\340\352\350\354 \350\354\345\355\345\354 \363\346\345 \361\363\371\345\361\362\342\363\345\362!" : "\315\345 \363\344\340\353\356\361\374 \357\345\360\345\350\354\345\355\356\342\340\362\374 \364\340\351\353.");
+            play_sound_async("error"); g_need_redraw = 1; return;
+        }
+        if (strcmp(g_fm_cur_dir, KOS_DESKTOP_DIR) == 0) {
+            int pi = desk_pos_find_key(old_raw);
+            if (pi >= 0) { snprintf(g_desk_pos[pi].key, sizeof(g_desk_pos[0].key), "%.128s", name_u8); desk_pos_save(); }
+        }
+        if (has_ext_ci(newp, ".klnk")) {
+            char lapp_s[64] = "", lpath_s[260] = "";
+            FILE* rf = fopen(newp, "r");
+            if (rf) {
+                char lln[300];
+                while (fgets(lln, sizeof(lln), rf)) {
+                    size_t ll = strlen(lln); while (ll > 0 && (lln[ll-1]=='\n'||lln[ll-1]=='\r')) lln[--ll] = 0;
+                    if (strncmp(lln, "APP=", 4) == 0) snprintf(lapp_s, sizeof(lapp_s), "%.60s", lln + 4);
+                    else if (strncmp(lln, "PATH=", 5) == 0) snprintf(lpath_s, sizeof(lpath_s), "%.255s", lln + 5);
+                }
+                fclose(rf);
+            }
+            char lnk_lbl[128]; snprintf(lnk_lbl, sizeof(lnk_lbl), "%.120s", name_u8);
+            char* dot = strrchr(lnk_lbl, '.'); if (dot) *dot = 0;
+            char tp[340]; snprintf(tp, sizeof(tp), "%.320s.tmp", newp);
+            int lfd = open(tp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+            if (lfd >= 0) {
+                FILE* lf = fdopen(lfd, "w");
+                if (lf) {
+                    int w1 = (fprintf(lf, "NAME=%s\n", lnk_lbl) > 0);
+                    if (lapp_s[0])  w1 = w1 && (fprintf(lf, "APP=%s\n", lapp_s) > 0);
+                    if (lpath_s[0]) w1 = w1 && (fprintf(lf, "PATH=%s\n", lpath_s) > 0);
+                    if (w1 && fflush(lf) == 0 && fclose(lf) == 0 && rename(tp, newp) == 0) { /* ok */ }
+                    else unlink(tp);
+                } else { close(lfd); unlink(tp); }
+            }
+        }
+        g_inp_mode = 0;
+        fm_refresh(); desk_refresh();
+        show_toast("\317\345\360\345\350\354\345\355\356\342\340\355\356.", 3);
+        play_sound_async("ding"); g_need_redraw = 1; return;
+    }
 
     /* Save As target folder */
     char dir[200];
@@ -704,7 +754,7 @@ static void inp_dlg_commit(void) {
 
 static void inp_dlg_rect(int* ox, int* oy, int* ow, int* oh) {
     *ow = 440;
-    *oh = (g_inp_mode == INP_RENAME_DESK) ? 156 : 196;
+    *oh = (g_inp_mode == INP_RENAME_DESK || g_inp_mode == INP_RENAME_FM) ? 156 : 196;
     *ox = (g_scr_w - *ow) / 2;
     *oy = (g_scr_h - 32 - *oh) / 2;
 }
@@ -719,7 +769,7 @@ static void draw_inp_dialog(void) {
     draw_text_bold(x + 12, y + 8, g_inp_title, C_WHITE, 0);
 
     int fy = y + 38;
-    if (g_inp_mode != INP_RENAME_DESK) {
+    if (g_inp_mode != INP_RENAME_DESK && g_inp_mode != INP_RENAME_FM) {
         draw_text(x + 16, fy, "\317\340\357\352\340:", C_INK, 0);
         draw_toggle_btn(x + 76,  fy - 4, 72,  24, "C:\\", g_inp_dir_idx == 0);
         draw_toggle_btn(x + 154, fy - 4, 134, 24, "\320\340\341\356\367\350\351 \361\362\356\353", g_inp_dir_idx == 1);
@@ -744,7 +794,7 @@ static int inp_dlg_handle_click(int mx, int my, int is_right) {
     if (!in_rect(mx, my, x, y, w, h) || in_rect(mx, my, x + w - 106, y + h - 38, 90, 26)) {
         g_inp_mode = 0; play_sound_async("click"); g_need_redraw = 1; return 1;
     }
-    if (g_inp_mode != INP_RENAME_DESK) {
+    if (g_inp_mode != INP_RENAME_DESK && g_inp_mode != INP_RENAME_FM) {
         int fy = y + 34;
         if (in_rect(mx, my, x + 76,  fy, 72,  24)) { g_inp_dir_idx = 0; play_sound_async("click"); g_need_redraw = 1; return 1; }
         if (in_rect(mx, my, x + 154, fy, 134, 24)) { g_inp_dir_idx = 1; play_sound_async("click"); g_need_redraw = 1; return 1; }
@@ -805,7 +855,7 @@ static void ctx_sub_rect(int* ox, int* oy, int* ow, int* oh) {
 }
 
 static void ctx_open_at(int mx, int my, int icon_idx) {
-    sm_close(); g_vol_open = 0; g_brt_open = 0; g_lnk_dlg_open = 0; g_inp_mode = 0;
+    sm_close(); g_vol_open = 0; g_brt_open = 0; g_tb_ctx_open = 0; g_lnk_dlg_open = 0; g_inp_mode = 0;
     g_ctx_x = mx; g_ctx_y = my;
     g_ctx_icon = icon_idx;
     g_ctx_open = (icon_idx >= 0) ? 2 : 1;
@@ -1055,6 +1105,99 @@ static int lnk_dlg_handle_click(int mx, int my, int is_right) {
             g_need_redraw = 1;
             return 1;
         }
+    }
+    return 1;
+}
+
+
+/* ---- Windows-10 Style Taskbar & Tab Right-Click Context Menu ---- */
+static int g_tb_ctx_x     = 0;
+static int g_tb_ctx_id    = -1;
+static int g_tb_ctx_hover = -1;
+
+static void tb_ctx_rect(int* ox, int* oy, int* ow, int* oh) {
+    int rows = (g_tb_ctx_open == 1) ? 3 : 2;
+    *ow = 196;
+    *oh = 10 + rows * 24;
+    *ox = g_tb_ctx_x;
+    if (*ox + *ow > g_scr_w - 6) *ox = g_scr_w - *ow - 6;
+    if (*ox < 4) *ox = 4;
+    *oy = g_scr_h - 34 - *oh;
+    if (*oy < 4) *oy = 4;
+}
+
+static void tb_ctx_open_at(int mx, int kind, int id) {
+    sm_close(); g_vol_open = 0; g_brt_open = 0; g_ctx_open = 0; g_ctx_sub = 0; g_lnk_dlg_open = 0; g_inp_mode = 0;
+    g_tb_ctx_open  = kind;
+    g_tb_ctx_x     = mx;
+    g_tb_ctx_id    = id;
+    g_tb_ctx_hover = -1;
+    int x, y, w, h; tb_ctx_rect(&x, &y, &w, &h);
+    if (g_x11_mode && !g_headless) x11_iconify_overlapping(x, y, w, h);
+    play_sound_async("click");
+    g_need_redraw = 1;
+}
+
+static void draw_tb_context_menu(void) {
+    if (!g_tb_ctx_open) return;
+    int x, y, w, h; tb_ctx_rect(&x, &y, &w, &h);
+    draw_soft_shadow(x, y, w, h);
+    draw_bevel_box(x, y, w, h, C_FACE, 0);
+    if (g_tb_ctx_open == 1) {
+        static const char* ITEMS[3] = { "\304\350\361\357\345\362\367\345\360 \347\340\344\340\367", "\321\342\345\360\355\363\362\374 \342\361\345 (Win+D)", "\315\340\361\362\360\356\351\352\350" };
+        for (int i = 0; i < 3; i++) {
+            int ry = y + 5 + i * 24;
+            int hi = (g_tb_ctx_hover == i);
+            if (hi) fill_rect(x + 4, ry, w - 8, 23, C_NAVY);
+            draw_text(x + 12, ry + 4, ITEMS[i], hi ? C_WHITE : C_INK, 0);
+        }
+    } else {
+        int is_min = (g_tb_ctx_open == 2 && g_tb_ctx_id >= 0 && g_tb_ctx_id < APP_COUNT) ? g_wins[g_tb_ctx_id].minimized
+                   : ((g_tb_ctx_open == 3 && g_tb_ctx_id >= 0 && g_tb_ctx_id < g_xwin_cnt) ? g_xwins[g_tb_ctx_id].hidden : 0);
+        const char* lbl0 = is_min ? "\320\340\347\342\345\360\355\363\362\374" : "\321\342\345\360\355\363\362\374";
+        const char* lbl1 = "\307\340\352\360\373\362\374 \356\352\355\356";
+        for (int i = 0; i < 2; i++) {
+            int ry = y + 5 + i * 24;
+            int hi = (g_tb_ctx_hover == i);
+            if (hi) fill_rect(x + 4, ry, w - 8, 23, C_NAVY);
+            draw_text(x + 12, ry + 4, i == 0 ? lbl0 : lbl1, hi ? C_WHITE : (i == 1 ? C_RED : C_INK), 0);
+        }
+    }
+}
+
+static void tb_ctx_update_hover(int mx, int my) {
+    if (!g_tb_ctx_open) return;
+    int x, y, w, h; tb_ctx_rect(&x, &y, &w, &h);
+    int rows = (g_tb_ctx_open == 1) ? 3 : 2;
+    int nh = in_rect(mx, my, x, y, w, h) ? (my - (y + 5)) / 24 : -1;
+    if (nh < 0 || nh >= rows) nh = -1;
+    if (nh != g_tb_ctx_hover) { g_tb_ctx_hover = nh; g_need_redraw = 1; }
+}
+
+static void show_desktop_toggle(void);
+
+static int tb_ctx_handle_click(int mx, int my, int is_right) {
+    if (!g_tb_ctx_open) return 0;
+    if (is_right) { g_tb_ctx_open = 0; g_need_redraw = 1; return 0; }
+    int x, y, w, h; tb_ctx_rect(&x, &y, &w, &h);
+    if (!in_rect(mx, my, x, y, w, h)) { g_tb_ctx_open = 0; g_need_redraw = 1; return 1; }
+    int hit = (my - (y + 5)) / 24;
+    int kind = g_tb_ctx_open, id = g_tb_ctx_id;
+    g_tb_ctx_open = 0; g_need_redraw = 1;
+    if (kind == 1) {
+        if (hit == 0) open_app(APP_TASKMGR);
+        else if (hit == 1) show_desktop_toggle();
+        else if (hit == 2) open_app(APP_SETTINGS);
+    } else if (kind == 2 && id >= 0 && id < APP_COUNT) {
+        if (hit == 0) { if (g_wins[id].minimized) wm_focus(id); else wm_minimize(id); }
+        else if (hit == 1) wm_close(id);
+    } else if (kind == 3 && id >= 0 && id < g_xwin_cnt) {
+        if (hit == 0) { if (g_xwins[id].hidden) x11_xwin_activate(g_xwins[id].xid); else x11_xwin_iconify(g_xwins[id].xid); }
+        else if (hit == 1) {
+            x11_xwin_close(g_xwins[id].xid, g_xwins[id].pid, 0);
+            if (g_x11_mode && !g_headless) { usleep(30000); x11_refresh_clients(); }
+        }
+        play_sound_async("click");
     }
     return 1;
 }

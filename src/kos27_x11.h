@@ -31,6 +31,38 @@ static volatile int    g_x11_err_flag    = 0;
 static Cursor          g_x11_cursors[7];
 static int             g_x11_cur_shape   = 0;
 
+#define XWIN_MAX 16
+typedef struct {
+    Window xid;
+    pid_t  pid;
+    int    hidden;
+    int    active;
+    int    x, y, w, h;
+    char   title[48];
+} XExtWin;
+
+static XExtWin g_xwins[XWIN_MAX];
+static int     g_xwin_cnt = 0;
+
+static Atom g_a_client_list   = 0;
+static Atom g_a_active_win    = 0;
+static Atom g_a_wm_name       = 0;
+static Atom g_a_wm_state      = 0;
+static Atom g_a_state_hidden  = 0;
+static Atom g_a_state_skip    = 0;
+static Atom g_a_win_type      = 0;
+static Atom g_a_type_desktop  = 0;
+static Atom g_a_type_dock     = 0;
+static Atom g_a_wm_pid        = 0;
+static Atom g_a_close_win     = 0;
+static Atom g_a_wm_protocols  = 0;
+static Atom g_a_wm_del_win    = 0;
+static Window g_sd_xids[XWIN_MAX];
+static int    g_sd_xcnt = 0;
+static Window    g_kill_pend_xid = 0;
+static pid_t     g_kill_pend_pid = 0;
+static long long g_kill_pend_ms  = 0;
+
 static int kos27_x11_err_handler(Display* d, XErrorEvent* ev) {
     (void)d;
     g_x11_err_flag = 1;
@@ -202,7 +234,20 @@ static int x11_init_desktop(void) {
         return 0;
     }
 
-    XSelectInput(g_x11_dpy, root, StructureNotifyMask);
+    XSelectInput(g_x11_dpy, root, StructureNotifyMask | PropertyChangeMask);
+    g_a_client_list  = XInternAtom(g_x11_dpy, "_NET_CLIENT_LIST", False);
+    g_a_active_win   = XInternAtom(g_x11_dpy, "_NET_ACTIVE_WINDOW", False);
+    g_a_wm_name      = XInternAtom(g_x11_dpy, "_NET_WM_NAME", False);
+    g_a_wm_state     = XInternAtom(g_x11_dpy, "_NET_WM_STATE", False);
+    g_a_state_hidden = XInternAtom(g_x11_dpy, "_NET_WM_STATE_HIDDEN", False);
+    g_a_state_skip   = XInternAtom(g_x11_dpy, "_NET_WM_STATE_SKIP_TASKBAR", False);
+    g_a_win_type     = XInternAtom(g_x11_dpy, "_NET_WM_WINDOW_TYPE", False);
+    g_a_type_desktop = XInternAtom(g_x11_dpy, "_NET_WM_WINDOW_TYPE_DESKTOP", False);
+    g_a_type_dock    = XInternAtom(g_x11_dpy, "_NET_WM_WINDOW_TYPE_DOCK", False);
+    g_a_wm_pid       = XInternAtom(g_x11_dpy, "_NET_WM_PID", False);
+    g_a_close_win    = XInternAtom(g_x11_dpy, "_NET_CLOSE_WINDOW", False);
+    g_a_wm_protocols = XInternAtom(g_x11_dpy, "WM_PROTOCOLS", False);
+    g_a_wm_del_win   = XInternAtom(g_x11_dpy, "WM_DELETE_WINDOW", False);
 
     XSetWindowAttributes swa;
     memset(&swa, 0, sizeof(swa));
@@ -227,6 +272,7 @@ static int x11_init_desktop(void) {
     XChangeProperty(g_x11_dpy, g_x11_win, a_state, XA_ATOM, 32, PropModeReplace, (unsigned char*)states, 2);
 
     XStoreName(g_x11_dpy, g_x11_win, "KOS27 Desktop");
+    if (g_a_wm_del_win) XSetWMProtocols(g_x11_dpy, g_x11_win, &g_a_wm_del_win, 1);
     g_x11_gc = XCreateGC(g_x11_dpy, g_x11_win, 0, NULL);
 
     /* Create native resize arrow cursors so KOS27 windows feel identical to Openbox/Windows! */
@@ -278,6 +324,9 @@ static void x11_close_desktop(void) {
     free(g_x11_tintbuf); g_x11_tintbuf = NULL; g_x11_tintcap = 0;
     g_x11_ov_active = 0;
     g_x11_mode = 0;
+    g_xwin_cnt = 0;
+    g_sd_xcnt = 0;
+    g_kill_pend_xid = 0; g_kill_pend_pid = 0; g_kill_pend_ms = 0;
 }
 
 static void x11_blit_rect(int rx, int ry, int rw, int rh) {
@@ -417,6 +466,296 @@ static void x11_raise_fullscreen_overlay(int enable) {
         g_fb_full_dirty = 1;
         XFlush(g_x11_dpy);
     }
+}
+
+
+static void x11_format_ext_title(const char* raw_cp, char* out, size_t n) {
+    if (!raw_cp || !raw_cp[0]) { snprintf(out, n, "\316\352\355\356 X11"); return; }
+    if (strstr(raw_cp, "Chromium")) {
+        snprintf(out, n, "Chromium: %.34s", raw_cp);
+    } else if (strstr(raw_cp, "Happ") || strstr(raw_cp, "happ")) {
+        snprintf(out, n, "Happ VPN");
+    } else if (strstr(raw_cp, "Steam")) {
+        snprintf(out, n, "Steam: %.36s", raw_cp);
+    } else {
+        snprintf(out, n, "%.44s", raw_cp);
+    }
+}
+
+static void x11_read_win_title(Window w, char* out, size_t n) {
+    out[0] = 0;
+    if (!g_x11_dpy || !w) return;
+    Atom actual = 0; int fmt = 0; unsigned long cnt = 0, rem = 0; unsigned char* data = NULL;
+    if (g_a_wm_name && XGetWindowProperty(g_x11_dpy, w, g_a_wm_name, 0, 64, False, AnyPropertyType,
+                                          &actual, &fmt, &cnt, &rem, &data) == Success && data) {
+        if (cnt > 0 && fmt == 8) {
+            char tmp[128]; size_t cl = cnt < 127 ? (size_t)cnt : 127;
+            memcpy(tmp, data, cl); tmp[cl] = 0;
+            char cp_b[64]; utf8_to_cp1251(tmp, cp_b, (int)sizeof(cp_b));
+            x11_format_ext_title(cp_b, out, n);
+        }
+        XFree(data);
+        if (out[0]) return;
+    }
+    data = NULL;
+    if (XGetWindowProperty(g_x11_dpy, w, XA_WM_NAME, 0, 64, False, AnyPropertyType,
+                           &actual, &fmt, &cnt, &rem, &data) == Success && data) {
+        if (cnt > 0 && fmt == 8) {
+            char tmp[128]; size_t cl = cnt < 127 ? (size_t)cnt : 127;
+            memcpy(tmp, data, cl); tmp[cl] = 0;
+            char cp_b[64]; utf8_to_cp1251(tmp, cp_b, (int)sizeof(cp_b));
+            x11_format_ext_title(cp_b, out, n);
+        }
+        XFree(data);
+        if (out[0]) return;
+    }
+    XClassHint ch;
+    memset(&ch, 0, sizeof(ch));
+    if (XGetClassHint(g_x11_dpy, w, &ch)) {
+        const char* nm = (ch.res_class && ch.res_class[0]) ? ch.res_class : (ch.res_name ? ch.res_name : "");
+        if (nm[0]) {
+            char cp_b[64]; utf8_to_cp1251(nm, cp_b, (int)sizeof(cp_b));
+            x11_format_ext_title(cp_b, out, n);
+        }
+        if (ch.res_name) XFree(ch.res_name);
+        if (ch.res_class) XFree(ch.res_class);
+    }
+    if (!out[0]) snprintf(out, n, "\316\352\355\356 X11");
+}
+
+static int x11_refresh_clients(void) {
+    if (!g_x11_mode || !g_x11_dpy || !g_a_client_list) return 0;
+    Window root = RootWindow(g_x11_dpy, g_x11_scr);
+    Atom actual = 0; int fmt = 0; unsigned long cnt = 0, rem = 0; unsigned char* data = NULL;
+
+    Window active_w = 0;
+    if (g_a_active_win && XGetWindowProperty(g_x11_dpy, root, g_a_active_win, 0, 1, False, XA_WINDOW,
+                                             &actual, &fmt, &cnt, &rem, &data) == Success && data) {
+        if (cnt >= 1 && fmt == 32) active_w = *(Window*)data;
+        XFree(data);
+    }
+
+    XExtWin next[XWIN_MAX];
+    memset(next, 0, sizeof(next));
+    int ncnt = 0;
+
+    data = NULL;
+    if (XGetWindowProperty(g_x11_dpy, root, g_a_client_list, 0, 128, False, XA_WINDOW,
+                           &actual, &fmt, &cnt, &rem, &data) == Success && data) {
+        if (fmt == 32 && cnt > 0) {
+            const Window* wlist = (const Window*)data;
+            for (unsigned long i = 0; i < cnt && ncnt < XWIN_MAX; i++) {
+                Window w = wlist[i];
+                if (!w || w == g_x11_win || w == g_x11_ov_win || w == root) continue;
+                int skip = 0;
+                unsigned char* td = NULL; unsigned long tcnt = 0;
+                if (g_a_win_type && XGetWindowProperty(g_x11_dpy, w, g_a_win_type, 0, 8, False, XA_ATOM,
+                                                       &actual, &fmt, &tcnt, &rem, &td) == Success && td) {
+                    const Atom* ta = (const Atom*)td;
+                    for (unsigned long k = 0; k < tcnt; k++)
+                        if (ta[k] == g_a_type_desktop || ta[k] == g_a_type_dock) { skip = 1; break; }
+                    XFree(td);
+                }
+                if (skip) continue;
+
+                int hidden = 0;
+                unsigned char* sd = NULL; unsigned long scnt = 0;
+                if (g_a_wm_state && XGetWindowProperty(g_x11_dpy, w, g_a_wm_state, 0, 16, False, XA_ATOM,
+                                                       &actual, &fmt, &scnt, &rem, &sd) == Success && sd) {
+                    const Atom* sa = (const Atom*)sd;
+                    for (unsigned long k = 0; k < scnt; k++) {
+                        if (sa[k] == g_a_state_skip)   { skip = 1; break; }
+                        if (sa[k] == g_a_state_hidden) { hidden = 1; }
+                    }
+                    XFree(sd);
+                }
+                if (skip) continue;
+
+                XWindowAttributes wa;
+                memset(&wa, 0, sizeof(wa));
+                if (XGetWindowAttributes(g_x11_dpy, w, &wa)) {
+                    if (wa.map_state == IsUnmapped) hidden = 1;
+                    next[ncnt].w = wa.width;
+                    next[ncnt].h = wa.height;
+                    Window child_ret = 0; int tx = 0, ty = 0;
+                    if (XTranslateCoordinates(g_x11_dpy, w, root, 0, 0, &tx, &ty, &child_ret)) {
+                        next[ncnt].x = tx; next[ncnt].y = ty;
+                    } else { next[ncnt].x = wa.x; next[ncnt].y = wa.y; }
+                } else continue;
+
+                pid_t wpid = 0;
+                unsigned char* pd = NULL; unsigned long pcnt = 0;
+                if (g_a_wm_pid && XGetWindowProperty(g_x11_dpy, w, g_a_wm_pid, 0, 1, False, XA_CARDINAL,
+                                                     &actual, &fmt, &pcnt, &rem, &pd) == Success && pd) {
+                    if (pcnt >= 1 && fmt == 32) wpid = (pid_t)(*(unsigned long*)pd);
+                    XFree(pd);
+                }
+
+                int known = 0;
+                for (int oi = 0; oi < g_xwin_cnt; oi++) if (g_xwins[oi].xid == w) { known = 1; break; }
+                if (!known) XSelectInput(g_x11_dpy, w, PropertyChangeMask);
+                next[ncnt].xid = w; next[ncnt].pid = wpid; next[ncnt].hidden = hidden;
+                next[ncnt].active = (!hidden && w == active_w) ? 1 : 0;
+                x11_read_win_title(w, next[ncnt].title, sizeof(next[ncnt].title));
+                ncnt++;
+            }
+        }
+        XFree(data);
+    }
+
+    int changed = (ncnt != g_xwin_cnt) || (ncnt > 0 && memcmp(next, g_xwins, (size_t)ncnt * sizeof(XExtWin)) != 0);
+    if (changed) {
+        g_xwin_cnt = ncnt;
+        if (ncnt > 0) memcpy(g_xwins, next, (size_t)ncnt * sizeof(XExtWin));
+    }
+    return changed;
+}
+
+static void x11_xwin_activate(Window xid) {
+    if (!g_x11_mode || !g_x11_dpy || !xid) return;
+    Window root = RootWindow(g_x11_dpy, g_x11_scr);
+    XMapRaised(g_x11_dpy, xid);
+    if (g_a_active_win) {
+        XEvent ev; memset(&ev, 0, sizeof(ev));
+        ev.xclient.type = ClientMessage; ev.xclient.window = xid;
+        ev.xclient.message_type = g_a_active_win; ev.xclient.format = 32;
+        ev.xclient.data.l[0] = 2; ev.xclient.data.l[1] = CurrentTime;
+        XSendEvent(g_x11_dpy, root, False, SubstructureRedirectMask | SubstructureNotifyMask, &ev);
+    }
+    XFlush(g_x11_dpy);
+    for (int i = 0; i < g_xwin_cnt; i++) {
+        if (g_xwins[i].xid == xid) { g_xwins[i].hidden = 0; g_xwins[i].active = 1; }
+        else g_xwins[i].active = 0;
+    }
+}
+
+static void x11_xwin_iconify(Window xid) {
+    if (!g_x11_mode || !g_x11_dpy || !xid) return;
+    XIconifyWindow(g_x11_dpy, xid, g_x11_scr);
+    XFlush(g_x11_dpy);
+    for (int i = 0; i < g_xwin_cnt; i++) {
+        if (g_xwins[i].xid == xid) { g_xwins[i].hidden = 1; g_xwins[i].active = 0; }
+    }
+}
+
+static void x11_xwin_close(Window xid, pid_t pid, int allow_sigterm) {
+    if (!g_x11_mode || !g_x11_dpy || !xid) return;
+    Window root = RootWindow(g_x11_dpy, g_x11_scr);
+    if (g_a_close_win) {
+        XEvent ev; memset(&ev, 0, sizeof(ev));
+        ev.xclient.type = ClientMessage; ev.xclient.window = xid;
+        ev.xclient.message_type = g_a_close_win; ev.xclient.format = 32;
+        ev.xclient.data.l[0] = CurrentTime; ev.xclient.data.l[1] = 2;
+        XSendEvent(g_x11_dpy, root, False, SubstructureRedirectMask | SubstructureNotifyMask, &ev);
+    }
+    XFlush(g_x11_dpy);
+    if (allow_sigterm && pid > 1 && pid != getpid()) {
+        struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
+        g_kill_pend_xid = xid;
+        g_kill_pend_pid = pid;
+        g_kill_pend_ms  = (long long)ts.tv_sec * 1000LL + ts.tv_nsec / 1000000LL + 180LL;
+    }
+}
+
+static int x11_poll_pending_kill(const struct timespec* now) {
+    if (!g_kill_pend_xid || !g_x11_mode || !g_x11_dpy) return 0;
+    long long nms = (long long)now->tv_sec * 1000LL + now->tv_nsec / 1000000LL;
+    if (nms < g_kill_pend_ms) return 0;
+    Window xid = g_kill_pend_xid;
+    pid_t  pid = g_kill_pend_pid;
+    g_kill_pend_xid = 0; g_kill_pend_pid = 0; g_kill_pend_ms = 0;
+    int ch = x11_refresh_clients();
+    int still_there = 0;
+    for (int i = 0; i < g_xwin_cnt; i++) if (g_xwins[i].xid == xid) { still_there = 1; break; }
+    if (still_there && pid > 1 && pid != getpid() && kill(pid, 0) == 0) {
+        kill(pid, SIGTERM);
+        ch = 1;
+    }
+    return ch;
+}
+
+static int x11_rect_overlaps_ext(int rx, int ry, int rw, int rh) {
+    for (int i = 0; i < g_xwin_cnt; i++) {
+        if (g_xwins[i].hidden) continue;
+        int ex = g_xwins[i].x - 6, ey = g_xwins[i].y - 28;
+        int ew = g_xwins[i].w + 12, eh = g_xwins[i].h + 34;
+        if (rx < ex + ew && rx + rw > ex && ry < ey + eh && ry + rh > ey) return 1;
+    }
+    return 0;
+}
+
+static void x11_iconify_overlapping(int rx, int ry, int rw, int rh) {
+    if (!g_x11_mode || !g_x11_dpy || g_xwin_cnt <= 0) return;
+    int did = 0;
+    for (int i = 0; i < g_xwin_cnt; i++) {
+        if (g_xwins[i].hidden) continue;
+        int ex = g_xwins[i].x - 6, ey = g_xwins[i].y - 28;
+        int ew = g_xwins[i].w + 12, eh = g_xwins[i].h + 34;
+        if (rx < ex + ew && rx + rw > ex && ry < ey + eh && ry + rh > ey) {
+            XIconifyWindow(g_x11_dpy, g_xwins[i].xid, g_x11_scr);
+            g_xwins[i].hidden = 1; g_xwins[i].active = 0; did = 1;
+        }
+    }
+    if (did) XFlush(g_x11_dpy);
+}
+
+static void x11_iconify_all(void) {
+    if (!g_x11_mode || !g_x11_dpy) return;
+    g_sd_xcnt = 0;
+    int did = 0;
+    for (int i = 0; i < g_xwin_cnt; i++) {
+        if (!g_xwins[i].hidden) {
+            if (g_sd_xcnt < XWIN_MAX) g_sd_xids[g_sd_xcnt++] = g_xwins[i].xid;
+            XIconifyWindow(g_x11_dpy, g_xwins[i].xid, g_x11_scr);
+            g_xwins[i].hidden = 1; g_xwins[i].active = 0; did = 1;
+        }
+    }
+    if (did) XFlush(g_x11_dpy);
+}
+
+static void x11_restore_saved_desktop(void) {
+    if (!g_x11_mode || !g_x11_dpy || g_sd_xcnt <= 0) return;
+    for (int k = 0; k < g_sd_xcnt; k++) {
+        Window xid = g_sd_xids[k];
+        for (int i = 0; i < g_xwin_cnt; i++) {
+            if (g_xwins[i].xid == xid) {
+                x11_xwin_activate(xid);
+                break;
+            }
+        }
+    }
+    g_sd_xcnt = 0;
+}
+
+
+static int x11_capture_root_rgb32(uint32_t** out_buf, int* out_w, int* out_h) {
+    if (!g_x11_mode || !g_x11_dpy || g_headless || g_scr_w <= 0 || g_scr_h <= 0) return 0;
+    Window root = RootWindow(g_x11_dpy, g_x11_scr);
+    XWindowAttributes ra;
+    memset(&ra, 0, sizeof(ra));
+    if (!XGetWindowAttributes(g_x11_dpy, root, &ra) || ra.width <= 0 || ra.height <= 0) return 0;
+    int w = ra.width, h = ra.height;
+    XImage* xi = XGetImage(g_x11_dpy, root, 0, 0, (unsigned int)w, (unsigned int)h, AllPlanes, ZPixmap);
+    if (!xi) return 0;
+    uint32_t* buf = (uint32_t*)malloc((size_t)w * (size_t)h * 4u);
+    if (!buf) { XDestroyImage(xi); return 0; }
+    unsigned long rm = xi->red_mask   ? xi->red_mask   : 0x00FF0000ul;
+    unsigned long gm = xi->green_mask ? xi->green_mask : 0x0000FF00ul;
+    unsigned long bm = xi->blue_mask  ? xi->blue_mask  : 0x000000FFul;
+    int rs = __builtin_ctzl(rm), gs = __builtin_ctzl(gm), bs = __builtin_ctzl(bm);
+    for (int y = 0; y < h; y++) {
+        uint32_t* dst = buf + (size_t)y * (size_t)w;
+        for (int x = 0; x < w; x++) {
+            unsigned long px = XGetPixel(xi, x, y);
+            uint32_t r = (uint32_t)((px & rm) >> rs) & 0xFFu;
+            uint32_t g = (uint32_t)((px & gm) >> gs) & 0xFFu;
+            uint32_t b = (uint32_t)((px & bm) >> bs) & 0xFFu;
+            dst[x] = (r << 16) | (g << 8) | b;
+        }
+    }
+    XDestroyImage(xi);
+    *out_buf = buf; *out_w = w; *out_h = h;
+    return 1;
 }
 
 #endif

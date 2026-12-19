@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-KOS27 v20.1 Cyrillic-Safe A4 Print Renderer for CUPS / Panasonic KX-MB1500
+KOS27 v20.5 Cyrillic-Safe A4 Print Renderer for CUPS / Panasonic KX-MB1500
 Uses python3-pil + DejaVuSans (already installed in KOS27) so Russian text NEVER garbles!
 Usage:
   kos27-render-print.py test-page <out.pdf>
@@ -49,12 +49,12 @@ def render_test_page(out_pdf: str):
     # Outer crisp border
     dr.rectangle([80, 80, PAGE_W - 80, PAGE_H - 80], outline=(0, 0, 0), width=4)
     dr.rectangle([100, 100, PAGE_W - 100, 240], fill=(20, 48, 100))
-    dr.text((140, 132), "KOS27 v20.1  —  Пробная страница печати", fill=(255, 255, 255), font=f_h1)
+    dr.text((140, 132), "KOS27 v20.5  —  Пробная страница печати", fill=(255, 255, 255), font=f_h1)
 
     now_s = datetime.datetime.now().strftime("%d.%m.%Y  %H:%M:%S")
     lines = [
         ("Модель принтера:", "Panasonic KX-MB1500 (CUPS / mccgdi / A4 600 DPI)"),
-        ("Система:", "KOS27 v20.1  (HP ProBook 420 G2 — Intel Core i5-5200U)"),
+        ("Система:", "KOS27 v20.5  (HP ProBook 420 G2 — Intel Core i5-5200U)"),
         ("Дата и время:", now_s),
         ("Проверка кириллицы:", "Съешь же ещё этих мягких французских булок, да выпей чаю."),
         ("Проверка цифр/знаков:", "0123456789  !@#$%^&*()-_=+[]{}|;:'\",.<>?/№"),
@@ -105,9 +105,49 @@ def read_text_auto(path: str) -> str:
                             max_r = rr
                         if cc > max_c:
                             max_c = cc
+                import re as _re
+                def _eval_cell(rr, cc, depth=0):
+                    raw_v = grid.get((rr, cc), "")
+                    if not raw_v.startswith("=") or depth > 6:
+                        return raw_v
+                    ex = raw_v[1:].strip()
+                    m_fn = _re.match(r"^(SUM|AVG|AVERAGE|MIN|MAX|COUNT|СУММ|СРЗНАЧ|МИН|МАКС|СЧ[ЕЁ]Т)\(([A-Za-z]+\d+):([A-Za-z]+\d+)\)$", ex, _re.I)
+                    def _ref_rc(ref_s):
+                        mr = _re.match(r"^([A-Za-z]+)(\d+)$", ref_s)
+                        if not mr: return None
+                        cv = 0
+                        for ch in mr.group(1).upper(): cv = cv * 26 + (ord(ch) - ord("A") + 1)
+                        return int(mr.group(2)) - 1, cv - 1
+                    def _num(rr2, cc2):
+                        try: return float(str(_eval_cell(rr2, cc2, depth + 1)).replace(",", "."))
+                        except Exception: return 0.0
+                    if m_fn:
+                        fn_n = m_fn.group(1).upper()
+                        p1, p2 = _ref_rc(m_fn.group(2)), _ref_rc(m_fn.group(3))
+                        if p1 and p2:
+                            vals = [_num(r2, c2) for r2 in range(min(p1[0], p2[0]), max(p1[0], p2[0]) + 1)
+                                    for c2 in range(min(p1[1], p2[1]), max(p1[1], p2[1]) + 1)
+                                    if grid.get((r2, c2), "")]
+                            if fn_n in ("SUM", "СУММ"): res = sum(vals)
+                            elif fn_n in ("AVG", "AVERAGE", "СРЗНАЧ"): res = (sum(vals) / len(vals)) if vals else 0.0
+                            elif fn_n in ("MIN", "МИН"): res = min(vals) if vals else 0.0
+                            elif fn_n in ("MAX", "МАКС"): res = max(vals) if vals else 0.0
+                            else: res = float(len(vals))
+                            return f"{res:g}"
+                    m_bi = _re.match(r"^([A-Za-z]+\d+|\d+(?:\.\d+)?)\s*([+\-*/])\s*([A-Za-z]+\d+|\d+(?:\.\d+)?)$", ex)
+                    if m_bi:
+                        def _op(tok):
+                            rc = _ref_rc(tok)
+                            return _num(rc[0], rc[1]) if rc else float(tok)
+                        a, op, b = _op(m_bi.group(1)), m_bi.group(2), _op(m_bi.group(3))
+                        if op == "+": return f"{a + b:g}"
+                        if op == "-": return f"{a - b:g}"
+                        if op == "*": return f"{a * b:g}"
+                        if op == "/" and abs(b) > 1e-12: return f"{a / b:g}"
+                    return raw_v
                 out = [f"Таблица Excel: {os.path.basename(path)}", "=" * 64]
                 for rr in range(max_r + 1):
-                    row_s = [f"{grid.get((rr, cc), ''):<16}" for cc in range(max_c + 1)]
+                    row_s = [f"{_eval_cell(rr, cc):<16}" for cc in range(max_c + 1)]
                     out.append(" | ".join(row_s).rstrip())
                 return "\n".join(out)
     elif low.endswith(".pptx"):
@@ -127,6 +167,23 @@ def read_text_auto(path: str) -> str:
                     elif ln.strip():
                         out.append(ln)
                 return "\n".join(out)
+
+    elif low.endswith((".docx", ".odt", ".ods", ".odp", ".rtf")):
+        f2t = "/usr/local/bin/kos27-file2txt.py"
+        if not os.path.isfile(f2t):
+            f2t = os.path.join(os.path.dirname(os.path.abspath(__file__)), "kos27-file2txt.py")
+        if os.path.isfile(f2t):
+            import tempfile
+            fd, ttxt = tempfile.mkstemp(prefix="kos27_prn_", suffix=".txt")
+            os.close(fd)
+            try:
+                r = subprocess.run(["python3", f2t, path, ttxt], capture_output=True, text=True)
+                if r.returncode == 0 and os.path.isfile(ttxt):
+                    with open(ttxt, "rb") as tf:
+                        return tf.read(524288).decode("cp1251", errors="replace")
+            finally:
+                try: os.unlink(ttxt)
+                except OSError: pass
 
     with open(path, "rb") as f:
         raw = f.read(524288)

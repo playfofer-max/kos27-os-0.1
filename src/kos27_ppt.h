@@ -13,7 +13,7 @@ typedef struct {
 
 typedef struct {
     PptSlide slides[PPT_MAX_SLIDES];
-    int      cnt, cur, edit_f, presenting, inited;
+    int      cnt, cur, edit_f, presenting, inited, dirty, close_warn;
     char     path[260];
     char     name[64];
     char     status[88];
@@ -88,11 +88,12 @@ static void ppt_save_file(void) {
             if (waitpid(pid, &st, 0) > 0 && WIFEXITED(st) && WEXITSTATUS(st) == 0) ok = 1;
         }
         unlink(ktmp);
-        if (ok) { snprintf(g_ppt.status, sizeof(g_ppt.status), "\321\356\365\360\340\355\345\355\356 PowerPoint (.pptx): %.38s", g_ppt.name); play_sound_async("ding"); }
+        if (ok) { g_ppt.dirty = 0; g_ppt.close_warn = 0; snprintf(g_ppt.status, sizeof(g_ppt.status), "\321\356\365\360\340\355\345\355\356 PowerPoint (.pptx): %.38s", g_ppt.name); play_sound_async("ding"); }
         else    { strcpy(g_ppt.status, "\316\370\350\341\352\340 \361\356\365\360\340\355\345\355\350\377 .pptx!"); play_sound_async("error"); }
         return;
     }
     if (ppt_write_kpt_file(g_ppt.path)) {
+        g_ppt.dirty = 0; g_ppt.close_warn = 0;
         snprintf(g_ppt.status, sizeof(g_ppt.status), "\321\356\365\360\340\355\345\355\356 \355\340 \344\350\361\352: %.48s", g_ppt.name);
         play_sound_async("ding");
     } else {
@@ -132,7 +133,7 @@ static int ppt_open_path(const char* full_path, const char* display_name) {
     memset(&g_ppt, 0, sizeof(g_ppt));
     g_ppt.inited = 1;
     snprintf(g_ppt.path, sizeof(g_ppt.path), "%.256s", p_cp);
-    snprintf(g_ppt.name, sizeof(g_ppt.name), "%.60s", n_cp);
+    utf8_to_cp1251(n_cp, g_ppt.name, (int)sizeof(g_ppt.name));
 
     int loaded = 0;
     if (has_ext_ci(p_cp, ".pptx") && !g_headless) {
@@ -215,14 +216,14 @@ static void ppt_add_slide(int duplicate) {
         strcpy(g_ppt.slides[ns].f[2], "\302\362\356\360\356\351 \357\363\355\352\362");
         strcpy(g_ppt.status, "\304\356\341\340\342\353\345\355 \355\356\342\373\351 \361\353\340\351\344.");
     }
-    g_ppt.cur = ns; g_ppt.edit_f = 0; play_sound_async("click");
+    g_ppt.cur = ns; g_ppt.edit_f = 0; g_ppt.dirty = 1; g_ppt.close_warn = 0; play_sound_async("click");
 }
 
 static void ppt_del_slide(void) {
     if (g_ppt.cnt <= 1) { strcpy(g_ppt.status, "\315\345\353\374\347\377 \363\344\340\353\350\362\374 \357\356\361\353\345\344\355\350\351 \361\353\340\351\344."); play_sound_async("error"); return; }
     for (int i = g_ppt.cur; i < g_ppt.cnt - 1; i++) g_ppt.slides[i] = g_ppt.slides[i + 1];
     g_ppt.cnt--; if (g_ppt.cur >= g_ppt.cnt) g_ppt.cur = g_ppt.cnt - 1;
-    strcpy(g_ppt.status, "\321\353\340\351\344 \363\344\340\353\270\355."); play_sound_async("click");
+    strcpy(g_ppt.status, "\321\353\340\351\344 \363\344\340\353\270\355."); g_ppt.dirty = 1; g_ppt.close_warn = 0; play_sound_async("click");
 }
 
 static void ppt_move_slide(int dir) {
@@ -231,7 +232,7 @@ static void ppt_move_slide(int dir) {
     PptSlide tmp = g_ppt.slides[g_ppt.cur];
     g_ppt.slides[g_ppt.cur] = g_ppt.slides[dst];
     g_ppt.slides[dst] = tmp;
-    g_ppt.cur = dst; play_sound_async("click");
+    g_ppt.cur = dst; g_ppt.dirty = 1; g_ppt.close_warn = 0; play_sound_async("click");
 }
 
 static void ppt_draw_slide(int x, int y, int w, int h, const PptSlide* sl, int full, int edit_field) {
