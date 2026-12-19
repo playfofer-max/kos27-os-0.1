@@ -1,5 +1,5 @@
 #!/bin/sh
-# KOS27 v19.0 KOSRAR — Universal Archive Manager Engine (WinRAR Analog: ZIP/RAR/RAR5/7Z/TAR/ISO/CAB/DEB/APK)
+# KOS27 v20.1 KOSRAR — Universal Archive Manager Engine (WinRAR Analog: ZIP/RAR/RAR5/7Z/TAR/ISO/CAB/DEB/APK)
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export LANG=C.UTF-8
 
@@ -148,7 +148,49 @@ if [ "${CMD}" = "test" ]; then
     exit 1
 fi
 
+
+check_entry_safe() {
+    case "$1" in
+        /*|..|../*|*/..|*/../*) return 1 ;;
+    esac
+    return 0
+}
+
+check_archive_safe() {
+    _a="$1"
+    _l="$2"
+    case "${_l}" in
+        *.tar|*.tar.gz|*.tgz|*.tar.bz2|*.tbz2|*.tar.xz|*.txz|*.tar.zst)
+            if tar -tf "${_a}" 2>/dev/null | grep -Eq '(^/|(^|/)\.\.(/|$))'; then return 1; fi
+            ;;
+        *.zip|*.apk)
+            if command -v unzip >/dev/null 2>&1; then
+                if unzip -Z1 "${_a}" 2>/dev/null | grep -Eq '(^/|(^|/)\.\.(/|$))'; then return 1; fi
+            elif command -v 7z >/dev/null 2>&1; then
+                if 7z l -slt "${_a}" 2>/dev/null | awk -F' = ' '/^Path = /{print $2}' | grep -Eq '(^/|(^|/)\.\.(/|$))'; then return 1; fi
+            fi
+            ;;
+        *.rar)
+            if command -v unrar >/dev/null 2>&1; then
+                if unrar lb "${_a}" 2>/dev/null | grep -Eq '(^/|(^|/)\.\.(/|$))'; then return 1; fi
+            elif command -v 7z >/dev/null 2>&1; then
+                if 7z l -slt "${_a}" 2>/dev/null | awk -F' = ' '/^Path = /{print $2}' | grep -Eq '(^/|(^|/)\.\.(/|$))'; then return 1; fi
+            fi
+            ;;
+        *)
+            if command -v 7z >/dev/null 2>&1; then
+                if 7z l -slt "${_a}" 2>/dev/null | awk -F' = ' '/^Path = /{print $2}' | grep -Eq '(^/|(^|/)\.\.(/|$))'; then return 1; fi
+            fi
+            ;;
+    esac
+    return 0
+}
+
 if [ "${CMD}" = "extract" ]; then
+    if ! check_archive_safe "${ARC}" "${LOW}"; then
+        echo "ERR|Опасные пути (../ или /) внутри архива — распаковка отменена"
+        exit 1
+    fi
     BASE_DEST="${3:-/var/lib/kos27/drive_c/Zagruzki}"
     STEM=$(archive_stem "${ARC}")
     OUT="${BASE_DEST}/${STEM}"
@@ -191,6 +233,10 @@ if [ "${CMD}" = "extract-one" ]; then
     OUT="${4:-/tmp/kos27_rar_view}"
     mkdir -p "${OUT}"
     [ -n "${ENTRY}" ] || { echo "ERR|Не выбран файл"; exit 1; }
+    if ! check_entry_safe "${ENTRY}"; then
+        echo "ERR|Опасный путь файла (../ или /) — извлечение запрещено"
+        exit 1
+    fi
 
     case "${LOW}" in
         *.tar|*.tar.gz|*.tgz|*.tar.bz2|*.tbz2|*.tar.xz|*.txz|*.tar.zst)

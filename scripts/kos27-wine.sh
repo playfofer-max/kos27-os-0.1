@@ -12,7 +12,9 @@ export LANG=ru_RU.UTF-8
 mkdir -p "${WINEPREFIX}"
 /usr/local/bin/kos27-xorg-prep.sh 2>/dev/null || true
 
-cat > /tmp/kos27_wine_session.sh << 'EOF'
+SESS=$(mktemp /tmp/kos27_wine_XXXXXX.sh)
+trap 'rm -f "${SESS}" 2>/dev/null || true' EXIT
+cat > "${SESS}" << 'EOF'
 #!/bin/sh
 TARGET="$1"
 export WINEPREFIX=/var/lib/kos27/wine_c
@@ -34,8 +36,8 @@ wineserver -w >/dev/null 2>&1 || true
 
 kill "${WM_PID}" 2>/dev/null || true
 EOF
-chmod +x /tmp/kos27_wine_session.sh
+chmod +x "${SESS}"
 
-xinit /tmp/kos27_wine_session.sh "${FILE}" -- :0 vt1 -nolisten tcp -keeptty >/dev/null 2>&1 || true
-rm -f /tmp/kos27_wine_session.sh
+xinit "${SESS}" "${FILE}" -- :0 vt1 -nolisten tcp -keeptty >/dev/null 2>&1 || true
+rm -f "${SESS}"
 printf '\033[?25l\033[2J\033[H' >/dev/tty1 2>/dev/null || true

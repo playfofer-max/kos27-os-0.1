@@ -84,27 +84,32 @@ static void boot7_draw_glow_orb(int cx, int cy, int rad, uint32_t col, int inten
 
 /* Iconic Windows 7 gently curved glowing 4-pane flag */
 static void boot7_draw_w7_pane(int px, int py, int pw, int ph, int wave_sign, uint32_t col, int alpha_pct, int shimmer_x) {
-    if (alpha_pct <= 0) return;
+    if (alpha_pct <= 0 || pw <= 0 || ph <= 0) return;
     int cr = (int)((col >> 16) & 0xFFu);
     int cg = (int)((col >> 8)  & 0xFFu);
     int cb = (int)(col & 0xFFu);
+    int a_fp8 = (alpha_pct * 256) / 100;
+    int g_lut[64];
+    int ph_lim = ph < 64 ? ph : 64;
+    for (int iy = 0; iy < ph_lim; iy++) {
+        int gloss = 78 + (iy * 34) / ph;
+        if (iy < ph / 3) gloss += 24 - (iy * 24) / (ph / 3 + 1);
+        g_lut[iy] = (gloss * 256) / 100;
+    }
 
     for (int ix = 0; ix < pw; ix++) {
         int x = px + ix;
         if (x < 0 || x >= g_scr_w) continue;
-        /* Gentle S-curve wave like the Windows 7 flag */
         int wave = (wave_sign * boot7_sin((ix * 180) / pw)) / 180;
-        for (int iy = 0; iy < ph; iy++) {
+        int dist_sh = abs(ix - shimmer_x);
+        int spec = (dist_sh < 14) ? ((14 - dist_sh) * 4) : 0;
+        for (int iy = 0; iy < ph_lim; iy++) {
             int y = py + iy + wave;
             if (y < 0 || y >= g_scr_h) continue;
-            /* Subtle glass gradient + pulsing specular highlight */
-            int gloss = 78 + (iy * 34) / ph;
-            if (iy < ph / 3) gloss += 24 - (iy * 24) / (ph / 3 + 1);
-            int dist_sh = abs(ix - shimmer_x);
-            int spec = (dist_sh < 14) ? ((14 - dist_sh) * 4) : 0;
-            int ar = ((cr * gloss) / 100 + spec) * alpha_pct / 100;
-            int ag = ((cg * gloss) / 100 + spec) * alpha_pct / 100;
-            int ab = ((cb * gloss) / 100 + spec) * alpha_pct / 100;
+            int gl = g_lut[iy];
+            int ar = (((cr * gl) >> 8) + spec) * a_fp8 >> 8;
+            int ag = (((cg * gl) >> 8) + spec) * a_fp8 >> 8;
+            int ab = (((cb * gl) >> 8) + spec) * a_fp8 >> 8;
             uint32_t* p = &g_backbuf[(size_t)y * (size_t)g_scr_w + x];
             *p = boot7_add_rgb(*p, ar, ag, ab);
         }
@@ -128,11 +133,29 @@ static void boot7_draw_text_2x(int x, int y, const char* s, uint32_t col) {
 }
 
 /* Renders frame f out of total (e.g. 0..191) into g_backbuf */
+static void boot7_clear_box(int bx, int by, int bw, int bh) {
+    if (bx < 0) { bw += bx; bx = 0; }
+    if (by < 0) { bh += by; by = 0; }
+    if (bx + bw > g_scr_w) bw = g_scr_w - bx;
+    if (by + bh > g_scr_h) bh = g_scr_h - by;
+    if (bw <= 0 || bh <= 0) return;
+    size_t rb = (size_t)bw * 4u;
+    for (int y = by; y < by + bh; y++) {
+        memset(g_backbuf + (size_t)y * (size_t)g_scr_w + bx, 0, rb);
+    }
+}
+
 static void boot7_render_frame(int f, int total) {
     if (!g_backbuf || g_scr_w < 320 || g_scr_h < 200) return;
 
-    /* Pure deep black background */
-    memset(g_backbuf, 0, (size_t)g_scr_w * (size_t)g_scr_h * 4u);
+    /* Fast dirty-region clear (clears only orb/flag box + copyright strip: 7x less RAM traffic!) */
+    if (f == 0) {
+        memset(g_backbuf, 0, (size_t)g_scr_w * (size_t)g_scr_h * 4u);
+    } else {
+        int c0x = g_scr_w / 2, c0y = g_scr_h / 2 - 42;
+        boot7_clear_box(c0x - 224, c0y - 194, 448, 368);
+        boot7_clear_box(0, g_scr_h - 52, g_scr_w, 48);
+    }
 
     int cx = g_scr_w / 2;
     int cy = g_scr_h / 2 - 42;
@@ -218,7 +241,7 @@ static void boot7_render_frame(int f, int total) {
         uint32_t tcol = boot7_scale_rgb(0x00F2F6FFu, txt_pct);
         boot7_draw_text_2x(cx - tw / 2, cy + 104, title, tcol);
 
-        const char* sub = "\251 KOS27 Operating System v19.0  |  HP ProBook 420 G2";
+        const char* sub = "\251 KOS27 Operating System v20.1  |  HP ProBook 420 G2";
         int sw = text_width(sub, 0);
         uint32_t scol = boot7_scale_rgb(0x006C829Cu, txt_pct);
         draw_text(cx - sw / 2, g_scr_h - 42, sub, scol, 0);
@@ -228,7 +251,7 @@ static void boot7_render_frame(int f, int total) {
 static void boot7_play_splash(void) {
     if (g_headless || (!g_fb_map && !g_x11_mode) || !g_backbuf) return;
     if (g_x11_mode) x11_raise_fullscreen_overlay(1);
-    const int TOTAL_FRAMES = 186; /* ~3.1 seconds at 60 FPS */
+    const int TOTAL_FRAMES = 120; /* ~2.0 seconds at 60 FPS (fast boot!) */
     int cx = g_scr_w / 2, cy = g_scr_h / 2 - 42;
     /* Clear full screen black once */
     memset(g_backbuf, 0, (size_t)g_scr_w * (size_t)g_scr_h * 4u);

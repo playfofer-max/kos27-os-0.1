@@ -2,7 +2,9 @@
 #define KOS27_DESKTOP_H
 
 #define KOS_DESKTOP_DIR "/var/lib/kos27/drive_c/Rabochiy_stol"
-#define DESK_MAX_USER   24
+#define KOS_DESK_POS    "/var/lib/kos27/desktop_pos.ini"
+#define DESK_MAX_USER   36
+#define DESK_MAX_POS    44
 
 enum DeskKind {
     DK_FILE = 0,
@@ -12,7 +14,8 @@ enum DeskKind {
     DK_PPTX = 4,
     DK_LNK  = 5,
     DK_ARC  = 6,
-    DK_IMG  = 7
+    DK_IMG  = 7,
+    DK_DEB  = 8
 };
 
 typedef struct {
@@ -24,8 +27,23 @@ typedef struct {
     char     lnk_path[180];
 } DeskItem;
 
+typedef struct {
+    char key[132];
+    int  col;
+    int  row;
+} DeskPos;
+
 static DeskItem g_desk_items[DESK_MAX_USER];
 static int      g_desk_cnt = 0;
+
+/* Persistent custom desktop icon grid coordinates (Drag-and-Drop!) */
+static DeskPos  g_desk_pos[DESK_MAX_POS];
+static int      g_desk_pos_cnt = 0;
+static int      g_desk_pos_loaded = 0;
+static int      g_desk_drag_idx = -1;
+static int      g_desk_drag_active = 0;
+static int      g_desk_drag_sx = 0, g_desk_drag_sy = 0;
+static int      g_desk_drag_cx = 0, g_desk_drag_cy = 0;
 
 static int g_ctx_open   = 0; /* 0=closed, 1=empty desktop, 2=icon menu */
 static int g_ctx_x      = 0, g_ctx_y = 0;
@@ -35,6 +53,21 @@ static int g_ctx_hover  = -1;
 static int g_ctx_shover = -1;
 static int g_lnk_dlg_open = 0;
 
+/* Universal Modal Input Dialog (Rename / Save As for Notepad, Excel, PowerPoint!) */
+enum InpDlgMode {
+    INP_NONE = 0,
+    INP_RENAME_DESK = 1,
+    INP_SAVEAS_NOTEPAD = 2,
+    INP_SAVEAS_EXCEL = 3,
+    INP_SAVEAS_PPT = 4
+};
+static int  g_inp_mode = 0;
+static int  g_inp_dir_idx = 0; /* 0=C:\, 1=Rabochiy_stol, 2=Zagruzki */
+static int  g_inp_target_idx = -1;
+static char g_inp_title[64] = "";
+static char g_inp_buf[80]   = "";
+static char g_inp_err[80]   = "";
+
 typedef struct { const char* label; const char* fname; int app_id; uint32_t col; } LnkPreset;
 static const LnkPreset LNK_PRESETS[8] = {
     { "\301\360\340\363\347\345\360 Chromium",     "Chromium.klnk",    ACT_CHROMIUM, C_CYAN   },
@@ -43,9 +76,81 @@ static const LnkPreset LNK_PRESETS[8] = {
     { "\317\360\345\347\345\355\362\340\366\350\350 (PPT)",    "PowerPoint.klnk",  APP_PPT,      C_RED    },
     { "\301\353\356\352\355\356\362",              "Bloknot.klnk",     APP_NOTEPAD,  C_TEAL   },
     { "\317\360\356\342\356\344\355\350\352 (C: / D:)",  "Provodnik.klnk",   APP_FILEMGR,  C_YELLOW },
-    { "YouTube",                   "YouTube.klnk",     ACT_YOUTUBE,  C_BRED   },
+    { "\314\340\343\340\347\350\355 \357\360\356\343\360\340\354\354",     "Magazin.klnk",     APP_STORE,    C_BLUE   },
     { "Steam (\310\343\360\373 3D)",      "Steam.klnk",       ACT_STEAM,    C_NAVY   }
 };
+
+static void desk_key_for_idx(int total_idx, char* out, size_t n) {
+    if (total_idx < 3) snprintf(out, n, "sys:%d", total_idx);
+    else if (total_idx - 3 < g_desk_cnt) snprintf(out, n, "%.126s", g_desk_items[total_idx - 3].raw_name);
+    else out[0] = 0;
+}
+
+static void desk_pos_load(void) {
+    g_desk_pos_loaded = 1;
+    g_desk_pos_cnt = 0;
+    FILE* f = fopen(KOS_DESK_POS, "r");
+    if (!f) return;
+    char ln[200];
+    while (fgets(ln, sizeof(ln), f) && g_desk_pos_cnt < DESK_MAX_POS) {
+        size_t l = strlen(ln);
+        while (l > 0 && (ln[l-1]=='\n'||ln[l-1]=='\r')) ln[--l] = 0;
+        char* p1 = strchr(ln, '|'); if (!p1) continue; *p1++ = 0;
+        char* p2 = strchr(p1, '|'); if (!p2) continue; *p2++ = 0;
+        int c = atoi(p1), r = atoi(p2);
+        if (ln[0] && c >= 0 && c < 24 && r >= 0 && r < 16) {
+            snprintf(g_desk_pos[g_desk_pos_cnt].key, sizeof(g_desk_pos[0].key), "%.128s", ln);
+            g_desk_pos[g_desk_pos_cnt].col = c;
+            g_desk_pos[g_desk_pos_cnt].row = r;
+            g_desk_pos_cnt++;
+        }
+    }
+    fclose(f);
+}
+
+static void desk_pos_save(void) {
+    mkdir(KOS_DATA_DIR, 0755);
+    char tp[180]; snprintf(tp, sizeof(tp), "%s.tmp", KOS_DESK_POS);
+    int fd = open(tp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    if (fd < 0) return;
+    FILE* f = fdopen(fd, "w");
+    if (!f) { close(fd); unlink(tp); return; }
+    int ok = 1;
+    for (int i = 0; ok && i < g_desk_pos_cnt; i++) {
+        if (fprintf(f, "%s|%d|%d\n", g_desk_pos[i].key, g_desk_pos[i].col, g_desk_pos[i].row) <= 0) ok = 0;
+    }
+    int fl = fflush(f);
+    int sy = (ok && fl == 0) ? fdatasync(fileno(f)) : -1;
+    int cl = fclose(f);
+    if (!ok || fl != 0 || sy != 0 || cl != 0 || rename(tp, KOS_DESK_POS) != 0) unlink(tp);
+}
+
+static int desk_pos_find_key(const char* key) {
+    for (int i = 0; i < g_desk_pos_cnt; i++) {
+        if (strcmp(g_desk_pos[i].key, key) == 0) return i;
+    }
+    return -1;
+}
+
+static void desk_pos_set(const char* key, int col, int row) {
+    if (!key || !key[0]) return;
+    int idx = desk_pos_find_key(key);
+    if (idx >= 0) {
+        g_desk_pos[idx].col = col;
+        g_desk_pos[idx].row = row;
+    } else if (g_desk_pos_cnt < DESK_MAX_POS) {
+        snprintf(g_desk_pos[g_desk_pos_cnt].key, sizeof(g_desk_pos[0].key), "%.128s", key);
+        g_desk_pos[g_desk_pos_cnt].col = col;
+        g_desk_pos[g_desk_pos_cnt].row = row;
+        g_desk_pos_cnt++;
+    }
+    desk_pos_save();
+}
+
+static void desk_pos_reset_all(void) {
+    g_desk_pos_cnt = 0;
+    unlink(KOS_DESK_POS);
+}
 
 static int desk_cmp_items(const void* a, const void* b) {
     const DeskItem* da = (const DeskItem*)a;
@@ -80,6 +185,7 @@ static void desk_refresh(void) {
     mkdir(KOS_DATA_DIR, 0755);
     mkdir(KOS_DRIVE_C, 0755);
     mkdir(KOS_DESKTOP_DIR, 0755);
+    if (!g_desk_pos_loaded) desk_pos_load();
     g_desk_cnt = 0;
     DIR* d = opendir(KOS_DESKTOP_DIR);
     if (!d) return;
@@ -103,6 +209,8 @@ static void desk_refresh(void) {
                 char* dot = strrchr(di->name, '.');
                 if (dot) *dot = 0;
                 desk_parse_shortcut(fp, di);
+            } else if (has_ext_ci(e->d_name, ".deb")) {
+                di->kind = DK_DEB;
             } else if (has_ext_ci(e->d_name, ".xlsx") || has_ext_ci(e->d_name, ".csv")) {
                 di->kind = DK_XLSX;
             } else if (has_ext_ci(e->d_name, ".pptx") || has_ext_ci(e->d_name, ".kpt")) {
@@ -126,10 +234,62 @@ static void desk_refresh(void) {
 static void desk_icon_pos(int total_idx, int* ox, int* oy) {
     int max_rows = (g_scr_h - 56) / 92;
     if (max_rows < 3) max_rows = 3;
-    int col = total_idx / max_rows;
-    int row = total_idx % max_rows;
+    int max_cols = (g_scr_w - 48) / 94;
+    if (max_cols < 2) max_cols = 2;
+
+    char key[132];
+    desk_key_for_idx(total_idx, key, sizeof(key));
+    int pi = key[0] ? desk_pos_find_key(key) : -1;
+    int col, row;
+    if (pi >= 0) {
+        col = g_desk_pos[pi].col;
+        row = g_desk_pos[pi].row;
+        if (col >= max_cols) col = max_cols - 1;
+        if (row >= max_rows) row = max_rows - 1;
+    } else {
+        col = total_idx / max_rows;
+        row = total_idx % max_rows;
+    }
     *ox = 36 + col * 94;
     *oy = 28 + row * 92;
+}
+
+static void desk_finish_drag(int mx, int my) {
+    if (g_desk_drag_idx < 0) return;
+    int idx = g_desk_drag_idx;
+    int was_drag = g_desk_drag_active;
+    g_desk_drag_idx = -1;
+    g_desk_drag_active = 0;
+    if (!was_drag) return;
+
+    int max_rows = (g_scr_h - 56) / 92; if (max_rows < 3) max_rows = 3;
+    int max_cols = (g_scr_w - 48) / 94; if (max_cols < 2) max_cols = 2;
+    int col = (mx - 10) / 94;
+    int row = (my - 12) / 92;
+    if (col < 0) col = 0;
+    if (col >= max_cols) col = max_cols - 1;
+    if (row < 0) row = 0;
+    if (row >= max_rows) row = max_rows - 1;
+
+    /* Avoid stacking directly onto another icon's cell */
+    int total = 3 + g_desk_cnt;
+    for (int tries = 0; tries < max_rows * max_cols; tries++) {
+        int busy = 0;
+        for (int i = 0; i < total; i++) {
+            if (i == idx) continue;
+            int ix, iy; desk_icon_pos(i, &ix, &iy);
+            if ((ix - 36) / 94 == col && (iy - 28) / 92 == row) { busy = 1; break; }
+        }
+        if (!busy) break;
+        row++;
+        if (row >= max_rows) { row = 0; col = (col + 1) % max_cols; }
+    }
+
+    char key[132];
+    desk_key_for_idx(idx, key, sizeof(key));
+    desk_pos_set(key, col, row);
+    play_sound_async("click");
+    g_need_redraw = 1;
 }
 
 static void draw_desk_custom_icon(int x, int y, int kind) {
@@ -163,6 +323,12 @@ static void draw_desk_custom_icon(int x, int y, int kind) {
         draw_rect_outline(x + 5, y + 2, 22, 28, C_NAVY);
         fill_rect(x + 5, y + 2, 22, 6,  C_SKY);
         for (int r = 0; r < 4; r++) fill_rect(x + 8, y + 12 + r * 4, (r == 3) ? 10 : 16, 1, C_MUTED);
+    } else if (kind == DK_DEB) {
+        /* Blue package box icon for .deb installers */
+        fill_rect(x + 3, y + 4, 26, 24, 0x002266B8u);
+        draw_rect_outline(x + 3, y + 4, 26, 24, C_BLACK);
+        fill_rect(x + 3, y + 12, 26, 4, C_YELLOW);
+        fill_rect(x + 14, y + 4, 4, 24, C_YELLOW);
     } else if (kind == DK_LNK) {
         fill_rect(x + 3, y + 3, 26, 26, 0x002462B8u);
         draw_rect_outline(x + 3, y + 3, 26, 26, C_BLACK);
@@ -194,8 +360,13 @@ static void draw_desktop_all_icons(int top_app) {
     int total = 3 + g_desk_cnt;
     for (int idx = 0; idx < total; idx++) {
         int ix, iy;
-        desk_icon_pos(idx, &ix, &iy);
-        if (ix + 48 > g_scr_w) break;
+        if (g_desk_drag_active && g_desk_drag_idx == idx) {
+            ix = g_desk_drag_cx - 16;
+            iy = g_desk_drag_cy - 16;
+        } else {
+            desk_icon_pos(idx, &ix, &iy);
+        }
+        if (ix + 48 > g_scr_w) continue;
         const char* label = "";
         char short_lbl[18];
         if (idx < 3) {
@@ -233,10 +404,7 @@ static void desk_open_user_item(int u_idx) {
         return;
     }
     if (di->kind == DK_LNK) {
-        if (di->lnk_app >= 0) {
-            open_app(di->lnk_app);
-            return;
-        }
+        if (di->lnk_app >= 0) { open_app(di->lnk_app); return; }
         if (di->lnk_path[0]) {
             const char* bn = strrchr(di->lnk_path, '/'); bn = bn ? (bn + 1) : di->lnk_path;
             fm_open_universal_path(di->lnk_path, bn);
@@ -244,6 +412,19 @@ static void desk_open_user_item(int u_idx) {
         }
     }
     fm_open_universal_path(fp, di->raw_name);
+}
+
+static void desk_delete_user_item(int u_idx) {
+    if (u_idx < 0 || u_idx >= g_desk_cnt) return;
+    DeskItem* di = &g_desk_items[u_idx];
+    char fp[320]; snprintf(fp, sizeof(fp), "%s/%.126s", KOS_DESKTOP_DIR, di->raw_name);
+    if (di->kind == DK_DIR) {
+        if (rmdir(fp) == 0) { desk_refresh(); show_toast("\317\363\361\362\340\377 \357\340\357\352\340 \363\344\340\353\345\355\340.", 3); play_sound_async("click"); }
+        else { show_toast("\321\355\340\367\340\353\340 \356\367\350\361\362\350\362\345 \364\340\351\353\373 \342\355\363\362\360\350 \357\340\357\352\350.", 3); play_sound_async("error"); }
+    } else {
+        if (trash_move_file(fp, di->raw_name)) { desk_refresh(); show_toast("\317\345\360\345\354\345\371\345\355\356 \342 \312\356\360\347\350\355\363.", 3); play_sound_async("click"); }
+        else { show_toast("\315\345 \363\344\340\353\356\361\374 \363\344\340\353\350\362\374 \364\340\351\353.", 3); play_sound_async("error"); }
+    }
 }
 
 static void desk_create_folder(void) {
@@ -409,12 +590,197 @@ static void desk_paste_clipboard(void) {
     }
 }
 
+/* ---- Universal Input Modal: Rename & Save As ---- */
+static void inp_dlg_open(int mode, const char* title, const char* init_name, int target_idx) {
+    sm_close(); g_ctx_open = 0; g_ctx_sub = 0; g_lnk_dlg_open = 0;
+    g_inp_mode = mode;
+    g_inp_dir_idx = (mode == INP_RENAME_DESK) ? 1 : 0;
+    g_inp_target_idx = target_idx;
+    snprintf(g_inp_title, sizeof(g_inp_title), "%.60s", title ? title : "");
+    snprintf(g_inp_buf, sizeof(g_inp_buf), "%.74s", init_name ? init_name : "");
+    g_inp_err[0] = 0;
+    play_sound_async("click");
+    g_need_redraw = 1;
+}
+
+static int inp_name_is_safe(const char* nm) {
+    if (!nm || !nm[0] || nm[0] == '.') return 0;
+    if (strcmp(nm, ".") == 0 || strcmp(nm, "..") == 0) return 0;
+    for (int i = 0; nm[i]; i++) {
+        char ch = nm[i];
+        if (ch == '/' || ch == '\\' || ch == '|' || ch == '\n' || ch == '\r' || ch == ':') return 0;
+    }
+    return 1;
+}
+
+static void inp_dlg_commit(void) {
+    size_t l = strlen(g_inp_buf);
+    while (l > 0 && g_inp_buf[l - 1] == ' ') g_inp_buf[--l] = 0;
+    if (!inp_name_is_safe(g_inp_buf)) {
+        strcpy(g_inp_err, "\315\345\344\356\357\363\361\362\350\354\356\345 \350\354\377 (\341\345\347 / \\\\ : | \350 \355\345 \357\363\361\362\356\345).");
+        play_sound_async("error"); g_need_redraw = 1; return;
+    }
+    char name_u8[160];
+    cp1251_to_utf8(g_inp_buf, name_u8, (int)sizeof(name_u8));
+    if (!inp_name_is_safe(name_u8)) {
+        strcpy(g_inp_err, "\315\345\344\356\357\363\361\362\350\354\373\345 \361\350\354\342\356\353\373 \342 \350\354\345\355\350 \364\340\351\353\340.");
+        play_sound_async("error"); g_need_redraw = 1; return;
+    }
+
+    if (g_inp_mode == INP_RENAME_DESK) {
+        int ui = g_inp_target_idx;
+        if (ui < 0 || ui >= g_desk_cnt) { g_inp_mode = 0; return; }
+        char oldp[320], newp[320];
+        snprintf(oldp, sizeof(oldp), "%s/%.126s", KOS_DESKTOP_DIR, g_desk_items[ui].raw_name);
+        snprintf(newp, sizeof(newp), "%s/%.126s", KOS_DESKTOP_DIR, name_u8);
+        if (strcmp(oldp, newp) == 0) { g_inp_mode = 0; g_need_redraw = 1; return; }
+        if (renameat2(AT_FDCWD, oldp, AT_FDCWD, newp, RENAME_NOREPLACE) != 0) {
+            strcpy(g_inp_err, (errno == EEXIST) ? "\324\340\351\353 \361 \362\340\352\350\354 \350\354\345\355\345\354 \363\346\345 \361\363\371\345\361\362\342\363\345\362!" : "\315\345 \363\344\340\353\356\361\374 \357\345\360\345\350\354\345\355\356\342\340\362\374 \364\340\351\353.");
+            play_sound_async("error"); g_need_redraw = 1; return;
+        }
+        /* Preserve custom dragged position under the new filename! */
+        int pi = desk_pos_find_key(g_desk_items[ui].raw_name);
+        if (pi >= 0) {
+            snprintf(g_desk_pos[pi].key, sizeof(g_desk_pos[0].key), "%.128s", name_u8);
+            desk_pos_save();
+        }
+        if (g_desk_items[ui].kind == DK_LNK) {
+            char lnk_lbl[128]; snprintf(lnk_lbl, sizeof(lnk_lbl), "%.120s", name_u8);
+            char* dot = strrchr(lnk_lbl, '.'); if (dot) *dot = 0;
+            char tp[340]; snprintf(tp, sizeof(tp), "%.320s.tmp", newp);
+            int lfd = open(tp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+            if (lfd >= 0) {
+                FILE* lf = fdopen(lfd, "w");
+                if (lf) {
+                    int w1 = (fprintf(lf, "NAME=%s\n", lnk_lbl) > 0);
+                    if (g_desk_items[ui].lnk_app >= 0) w1 = w1 && (fprintf(lf, "APP=%d\n", g_desk_items[ui].lnk_app) > 0);
+                    if (g_desk_items[ui].lnk_path[0])  w1 = w1 && (fprintf(lf, "PATH=%s\n", g_desk_items[ui].lnk_path) > 0);
+                    if (w1 && fflush(lf) == 0 && fclose(lf) == 0 && rename(tp, newp) == 0) { /* updated */ }
+                    else unlink(tp);
+                } else { close(lfd); unlink(tp); }
+            }
+        }
+        g_inp_mode = 0;
+        desk_refresh();
+        show_toast("\324\340\351\353 \357\345\360\345\350\354\345\355\356\342\340\355.", 3);
+        play_sound_async("ding"); g_need_redraw = 1; return;
+    }
+
+    /* Save As target folder */
+    char dir[200];
+    if (g_inp_dir_idx == 1)      snprintf(dir, sizeof(dir), "%s", KOS_DESKTOP_DIR);
+    else if (g_inp_dir_idx == 2) snprintf(dir, sizeof(dir), "%s/Zagruzki", KOS_DRIVE_C);
+    else                         snprintf(dir, sizeof(dir), "%s", KOS_DRIVE_C);
+    mkdir(dir, 0755);
+
+    if (g_inp_mode == INP_SAVEAS_NOTEPAD) {
+        if (!strchr(name_u8, '.') || is_office_ext(name_u8) || is_archive_ext(name_u8) || is_image_ext(name_u8) ||
+            has_ext_ci(name_u8, ".pdf") || has_ext_ci(name_u8, ".deb") || has_ext_ci(name_u8, ".exe") || has_ext_ci(name_u8, ".kpt")) {
+            strncat(name_u8, ".txt", sizeof(name_u8) - strlen(name_u8) - 1);
+        }
+        g_note_readonly = 0;
+        snprintf(g_note_dir, sizeof(g_note_dir), "%.175s", dir);
+        snprintf(g_note_file, sizeof(g_note_file), "%.120s", name_u8);
+        notepad_save();
+        desk_refresh(); fm_refresh();
+    } else if (g_inp_mode == INP_SAVEAS_EXCEL) {
+        if (!has_ext_ci(name_u8, ".xlsx") && !has_ext_ci(name_u8, ".csv"))
+            strncat(name_u8, ".xlsx", sizeof(name_u8) - strlen(name_u8) - 1);
+        snprintf(g_xls.path, sizeof(g_xls.path), "%.160s/%.90s", dir, name_u8);
+        utf8_to_cp1251(name_u8, g_xls.name, (int)sizeof(g_xls.name));
+        xls_save_file();
+        desk_refresh(); fm_refresh();
+    } else if (g_inp_mode == INP_SAVEAS_PPT) {
+        if (!has_ext_ci(name_u8, ".pptx") && !has_ext_ci(name_u8, ".kpt"))
+            strncat(name_u8, ".pptx", sizeof(name_u8) - strlen(name_u8) - 1);
+        snprintf(g_ppt.path, sizeof(g_ppt.path), "%.160s/%.90s", dir, name_u8);
+        utf8_to_cp1251(name_u8, g_ppt.name, (int)sizeof(g_ppt.name));
+        ppt_save_file();
+        desk_refresh(); fm_refresh();
+    }
+    g_inp_mode = 0;
+    g_need_redraw = 1;
+}
+
+static void inp_dlg_rect(int* ox, int* oy, int* ow, int* oh) {
+    *ow = 440;
+    *oh = (g_inp_mode == INP_RENAME_DESK) ? 156 : 196;
+    *ox = (g_scr_w - *ow) / 2;
+    *oy = (g_scr_h - 32 - *oh) / 2;
+}
+
+static void draw_inp_dialog(void) {
+    if (!g_inp_mode) return;
+    int x, y, w, h;
+    inp_dlg_rect(&x, &y, &w, &h);
+    draw_soft_shadow(x, y, w, h);
+    draw_bevel_box(x, y, w, h, C_FACE, 0);
+    fill_hgrad(x + 4, y + 4, w - 8, 24, C_NAVY, C_SKY);
+    draw_text_bold(x + 12, y + 8, g_inp_title, C_WHITE, 0);
+
+    int fy = y + 38;
+    if (g_inp_mode != INP_RENAME_DESK) {
+        draw_text(x + 16, fy, "\317\340\357\352\340:", C_INK, 0);
+        draw_toggle_btn(x + 76,  fy - 4, 72,  24, "C:\\", g_inp_dir_idx == 0);
+        draw_toggle_btn(x + 154, fy - 4, 134, 24, "\320\340\341\356\367\350\351 \361\362\356\353", g_inp_dir_idx == 1);
+        draw_toggle_btn(x + 294, fy - 4, 130, 24, "\307\340\343\360\363\347\352\350", g_inp_dir_idx == 2);
+        fy += 36;
+    }
+    draw_text(x + 16, fy, "\310\354\377 \364\340\351\353\340:", C_INK, 0);
+    draw_bevel_box(x + 16, fy + 20, w - 32, 26, C_WHITE, 1);
+    char show_b[88]; snprintf(show_b, sizeof(show_b), "%.48s_", g_inp_buf);
+    draw_text(x + 24, fy + 25, show_b, C_INK, 0);
+    if (g_inp_err[0]) draw_text_bold(x + 16, fy + 52, g_inp_err, C_RED, 0);
+
+    draw_button(x + w - 216, y + h - 38, 102, 26, "\321\356\365\360\340\355\350\362\374");
+    draw_button(x + w - 106, y + h - 38, 90,  26, "\316\362\354\345\355\340");
+}
+
+static int inp_dlg_handle_click(int mx, int my, int is_right) {
+    if (!g_inp_mode) return 0;
+    if (is_right) { g_inp_mode = 0; g_need_redraw = 1; return 1; }
+    int x, y, w, h;
+    inp_dlg_rect(&x, &y, &w, &h);
+    if (!in_rect(mx, my, x, y, w, h) || in_rect(mx, my, x + w - 106, y + h - 38, 90, 26)) {
+        g_inp_mode = 0; play_sound_async("click"); g_need_redraw = 1; return 1;
+    }
+    if (g_inp_mode != INP_RENAME_DESK) {
+        int fy = y + 34;
+        if (in_rect(mx, my, x + 76,  fy, 72,  24)) { g_inp_dir_idx = 0; play_sound_async("click"); g_need_redraw = 1; return 1; }
+        if (in_rect(mx, my, x + 154, fy, 134, 24)) { g_inp_dir_idx = 1; play_sound_async("click"); g_need_redraw = 1; return 1; }
+        if (in_rect(mx, my, x + 294, fy, 130, 24)) { g_inp_dir_idx = 2; play_sound_async("click"); g_need_redraw = 1; return 1; }
+    }
+    if (in_rect(mx, my, x + w - 216, y + h - 38, 102, 26)) {
+        inp_dlg_commit();
+        return 1;
+    }
+    return 1;
+}
+
+static int inp_dlg_handle_key(int code, uint8_t ch, int ctrl) {
+    if (!g_inp_mode) return 0;
+    if (code == KEY_ESC) { g_inp_mode = 0; g_need_redraw = 1; return 1; }
+    if (code == KEY_ENTER || ch == '\n') { inp_dlg_commit(); return 1; }
+    if (ctrl && code == KEY_V && g_clipboard[0]) {
+        append_str_capped(g_inp_buf, sizeof(g_inp_buf), g_clipboard);
+        g_inp_err[0] = 0; g_need_redraw = 1; return 1;
+    }
+    size_t l = strlen(g_inp_buf);
+    if (ch == '\b' && l > 0) { g_inp_buf[l - 1] = 0; g_inp_err[0] = 0; g_need_redraw = 1; return 1; }
+    if (ch >= 32 && ch != '/' && ch != '\\' && ch != '|' && ch != ':' && l < 64) {
+        g_inp_buf[l] = (char)ch; g_inp_buf[l + 1] = 0;
+        g_inp_err[0] = 0; g_need_redraw = 1;
+    }
+    return 1;
+}
+
+/* ---- Desktop Right-Click Context Menu ---- */
 #define CTX_W      216
 #define CTX_SUB_W  224
 #define CTX_ROW_H  24
 
 static void ctx_menu_rect(int* ox, int* oy, int* ow, int* oh) {
-    int rows = (g_ctx_open == 1) ? 6 : ((g_ctx_icon < 3) ? (g_ctx_icon == 1 ? 3 : 2) : 4);
+    int rows = (g_ctx_open == 1) ? 6 : ((g_ctx_icon < 3) ? (g_ctx_icon == 1 ? 3 : 2) : 5);
     *ow = CTX_W;
     *oh = 10 + rows * CTX_ROW_H + ((g_ctx_open == 1) ? 12 : 0);
     *ox = g_ctx_x;
@@ -439,7 +805,7 @@ static void ctx_sub_rect(int* ox, int* oy, int* ow, int* oh) {
 }
 
 static void ctx_open_at(int mx, int my, int icon_idx) {
-    g_start_open = 0; g_vol_open = 0; g_brt_open = 0; g_lnk_dlg_open = 0;
+    sm_close(); g_vol_open = 0; g_brt_open = 0; g_lnk_dlg_open = 0; g_inp_mode = 0;
     g_ctx_x = mx; g_ctx_y = my;
     g_ctx_icon = icon_idx;
     g_ctx_open = (icon_idx >= 0) ? 2 : 1;
@@ -513,12 +879,12 @@ static void draw_desktop_context_menu(void) {
                 draw_text(x + 14, ry + 4, lbls[i], hi ? C_WHITE : C_INK, 0);
             }
         } else {
-            static const char* UITEMS[4] = { "\316\362\352\360\373\362\374", "\312\356\357\350\360\356\342\340\362\374", "\323\344\340\353\350\362\374 \342 \312\356\360\347\350\355\363", "\321\342\356\351\361\362\342\340" };
-            for (int i = 0; i < 4; i++) {
+            static const char* UITEMS[5] = { "\316\362\352\360\373\362\374", "\317\345\360\345\350\354\345\355\356\342\340\362\374 (F2)", "\312\356\357\350\360\356\342\340\362\374", "\323\344\340\353\350\362\374 \342 \312\356\360\347\350\355\363", "\321\342\356\351\361\362\342\340" };
+            for (int i = 0; i < 5; i++) {
                 int ry = y + 5 + i * CTX_ROW_H;
                 int hi = (g_ctx_hover == i);
                 if (hi) fill_rect(x + 4, ry, w - 8, CTX_ROW_H - 1, C_NAVY);
-                draw_text(x + 14, ry + 4, UITEMS[i], hi ? C_WHITE : (i == 2 ? C_RED : C_INK), 0);
+                draw_text(x + 14, ry + 4, UITEMS[i], hi ? C_WHITE : (i == 3 ? C_RED : C_INK), 0);
             }
         }
     }
@@ -552,7 +918,7 @@ static void ctx_update_hover(int mx, int my) {
             if (found == 0) g_ctx_sub = 1;
             else if (found > 0) g_ctx_sub = 0;
         } else {
-            int cnt = (g_ctx_icon < 3) ? (g_ctx_icon == 1 ? 3 : 2) : 4;
+            int cnt = (g_ctx_icon < 3) ? (g_ctx_icon == 1 ? 3 : 2) : 5;
             int k = (my - (y + 5)) / CTX_ROW_H;
             g_ctx_hover = (k >= 0 && k < cnt) ? k : -1;
         }
@@ -602,7 +968,7 @@ static int ctx_handle_click(int mx, int my, int is_right) {
         g_ctx_open = 0; g_ctx_sub = 0; g_need_redraw = 1;
         if (hit == 1) { desk_refresh(); ext_drives_scan(); trash_refresh(); show_toast("\320\340\341\356\367\350\351 \361\362\356\353 \356\341\355\356\342\353\270\355.", 2); play_sound_async("click"); }
         else if (hit == 2) { desk_paste_clipboard(); }
-        else if (hit == 3) { desk_refresh(); show_toast("\307\355\340\367\352\350 \363\357\356\360\377\344\356\367\345\355\373.", 2); play_sound_async("click"); }
+        else if (hit == 3) { desk_pos_reset_all(); desk_refresh(); show_toast("\307\355\340\367\352\350 \363\357\356\360\377\344\356\367\345\355\373 \357\356 \361\345\362\352\345.", 2); play_sound_async("click"); }
         else if (hit == 4) { open_app(APP_DISPLAY); }
         else if (hit == 5) { open_app(APP_SETTINGS); }
         return 1;
@@ -624,6 +990,9 @@ static int ctx_handle_click(int mx, int my, int is_right) {
     if (hit == 0) {
         desk_open_user_item(ui);
     } else if (hit == 1) {
+        char nm_cp[80]; utf8_to_cp1251(di->raw_name, nm_cp, (int)sizeof(nm_cp));
+        inp_dlg_open(INP_RENAME_DESK, "\317\345\360\345\350\354\345\355\356\342\340\362\374 \364\340\351\353 / \357\340\357\352\363", nm_cp, ui);
+    } else if (hit == 2) {
         if (di->kind == DK_DIR) { show_toast("\312\356\357\350\360\356\342\340\355\350\345 \357\340\357\356\352 \357\356\352\340 \355\345\344\356\361\362\363\357\355\356.", 3); play_sound_async("error"); }
         else {
             snprintf(g_fm_copy_src, sizeof(g_fm_copy_src), "%.316s", fp);
@@ -631,15 +1000,9 @@ static int ctx_handle_click(int mx, int my, int is_right) {
             char msg[88]; snprintf(msg, sizeof(msg), "\321\352\356\357\350\360\356\342\340\355\356: %.44s", di->name);
             show_toast(msg, 3); play_sound_async("click");
         }
-    } else if (hit == 2) {
-        if (di->kind == DK_DIR) {
-            if (rmdir(fp) == 0) { desk_refresh(); show_toast("\317\363\361\362\340\377 \357\340\357\352\340 \363\344\340\353\345\355\340.", 3); play_sound_async("click"); }
-            else { show_toast("\321\355\340\367\340\353\340 \356\367\350\361\362\350\362\345 \364\340\351\353\373 \342\355\363\362\360\350 \357\340\357\352\350.", 3); play_sound_async("error"); }
-        } else {
-            if (trash_move_file(fp, di->raw_name)) { desk_refresh(); show_toast("\317\345\360\345\354\345\371\345\355\356 \342 \312\356\360\347\350\355\363.", 3); play_sound_async("click"); }
-            else { show_toast("\315\345 \363\344\340\353\356\361\374 \363\344\340\353\350\362\374 \364\340\351\353.", 3); play_sound_async("error"); }
-        }
     } else if (hit == 3) {
+        desk_delete_user_item(ui);
+    } else if (hit == 4) {
         char sz[24], msg[120];
         if (di->kind == DK_DIR) strcpy(sz, "\317\340\357\352\340");
         else if (di->kind == DK_LNK) strcpy(sz, "\337\360\353\373\352");

@@ -42,10 +42,22 @@ static void disp_load_cfg(void) {
     if (!f) return;
     char ln[128];
     while (fgets(ln, sizeof(ln), f)) {
-        for (int i = 0; i < 4; i++) if (strstr(ln, "DISP_MODE=") && strstr(ln, DISP_MODE_KEYS[i])) g_disp_mode = i;
-        for (int i = 0; i < 6; i++) if (strstr(ln, "DISP_RES=")  && strstr(ln, DISP_RES_KEYS[i]))  g_disp_res = i;
-        if (strstr(ln, "DISP_AUDIO=") && strstr(ln, "hdmi")) g_disp_audio = 1;
-        else if (strstr(ln, "DISP_AUDIO=") && strstr(ln, "pch")) g_disp_audio = 0;
+        size_t l = strlen(ln);
+        while (l > 0 && (ln[l-1]=='\n'||ln[l-1]=='\r'||ln[l-1]==' ')) ln[--l] = 0;
+        char* eq = strchr(ln, '=');
+        if (!eq) continue;
+        *eq++ = 0;
+        if (*eq == '"' || *eq == '\'') eq++;
+        size_t vl = strlen(eq);
+        if (vl > 0 && (eq[vl-1] == '"' || eq[vl-1] == '\'')) eq[--vl] = 0;
+        if (strcmp(ln, "DISP_MODE") == 0) {
+            for (int i = 0; i < 4; i++) if (strcmp(eq, DISP_MODE_KEYS[i]) == 0) g_disp_mode = i;
+        } else if (strcmp(ln, "DISP_RES") == 0) {
+            for (int i = 0; i < 6; i++) if (strcmp(eq, DISP_RES_KEYS[i]) == 0) g_disp_res = i;
+        } else if (strcmp(ln, "DISP_AUDIO") == 0) {
+            if (strcmp(eq, "hdmi") == 0) g_disp_audio = 1;
+            else if (strcmp(eq, "pch") == 0) g_disp_audio = 0;
+        }
     }
     fclose(f);
 }
@@ -55,7 +67,7 @@ static void* disp_scan_thread(void* arg) {
     DispPort tmp[DISP_MAX_PORTS];
     int cnt = 0;
     memset(tmp, 0, sizeof(tmp));
-    FILE* fp = popen("/usr/local/bin/kos27-display.sh status 2>/dev/null", "r");
+    FILE* fp = popen("/usr/local/bin/kos27-display.sh status 2>/dev/null", "re");
     if (fp) {
         char ln[160];
         while (fgets(ln, sizeof(ln), fp) && cnt < DISP_MAX_PORTS) {

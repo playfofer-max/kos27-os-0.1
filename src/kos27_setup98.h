@@ -645,7 +645,7 @@ static const char* SETUP_HW_STEPS[8] = {
 };
 
 static const char* SETUP_SLIDE_TITLES[6] = {
-    "\304\356\341\360\356 \357\356\346\340\353\356\342\340\362\374 \342 \354\350\360 KOS27 v19.0!",
+    "\304\356\341\360\356 \357\356\346\340\353\356\342\340\362\374 \342 \354\350\360 KOS27 v20.1!",
     "\315\340\361\362\356\377\371\345\345 3D-\363\361\352\356\360\345\355\350\345 Intel HD 5500",
     "\310\343\360\373 \350 \357\360\356\343\360\340\354\354\373: Steam, Wine \350 TLauncher",
     "\314\356\355\350\362\356\360\373 \350 \362\345\353\345\342\350\347\356\360\373 HDMI / VGA \344\356 4K",
@@ -725,6 +725,27 @@ static int setup98_apply_system_settings(void) {
         if (access(tzp, R_OK) == 0) {
             unlink("/etc/localtime");
             (void)symlink(tzp, "/etc/localtime");
+        }
+        /* NEW-6: Persist sanitized PC hostname to /etc/hostname & kernel */
+        char hn[32]; size_t hj = 0;
+        for (size_t hi = 0; g_setup_pcname[hi] && hj < 28; hi++) {
+            char ch = g_setup_pcname[hi];
+            if ((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '-')
+                hn[hj++] = ch;
+        }
+        while (hj > 0 && hn[hj - 1] == '-') hj--;
+        hn[hj] = 0;
+        if (hj >= 2) {
+            char htmp[48] = "/etc/hostname.tmp";
+            int hfd = open(htmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+            if (hfd >= 0) {
+                FILE* hf = fdopen(hfd, "w");
+                if (hf) {
+                    if (fprintf(hf, "%s\n", hn) > 0 && fflush(hf) == 0 && fclose(hf) == 0 && rename(htmp, "/etc/hostname") == 0) {
+                        (void)sethostname(hn, hj);
+                    } else unlink(htmp);
+                } else { close(hfd); unlink(htmp); }
+            }
         }
         char* av[] = { "/usr/local/bin/kos27-display.sh", "audio", g_disp_audio ? "hdmi" : "pch", NULL };
         spawn_detached(av);
@@ -845,7 +866,7 @@ static void setup98_render(void) {
             fill_rect(0, y, g_scr_w, 1, col);
         }
     }
-    draw_text_bold(22, 10, "\323\361\362\340\355\356\342\352\340 KOS27 v19.0  (\320\345\346\350\354 Windows 98 Setup)", C_WHITE, 0);
+    draw_text_bold(22, 10, "\323\361\362\340\355\356\342\352\340 KOS27 v20.1  (\320\345\346\350\354 Windows 98 Setup)", C_WHITE, 0);
     const char* rt = "HP ProBook 420 G2  |  Intel HD 5500 3D";
     draw_text(g_scr_w - text_width(rt, 0) - 22, 10, rt, 0x00B8DCF8u, 0);
 
@@ -864,7 +885,7 @@ static void setup98_render(void) {
 
     draw_w98_icon16(sx + 14, sy + 14, W98_ICO_MONITOR, 2);
     draw_text_bold(sx + 54, sy + 18, "KOS27 98", C_WHITE, 0);
-    draw_text(sx + 54, sy + 36, "v19.0 Setup", 0x009CE0FFu, 0);
+    draw_text(sx + 54, sy + 36, "v20.1 Setup", 0x009CE0FFu, 0);
     fill_rect(sx + 12, sy + 58, sw - 24, 1, 0x004884B8u);
 
     int cur_stage = setup98_active_stage();
@@ -923,9 +944,9 @@ static void setup98_render(void) {
     if (g_setup_step <= 8)
         snprintf(title, sizeof(title), "\314\340\361\362\345\360 \363\361\362\340\355\356\342\352\350 KOS27 98 - \302\356\357\360\356\361 %d \350\347 9", g_setup_step + 1);
     else if (g_setup_step == 9)
-        snprintf(title, sizeof(title), "\323\361\362\340\355\356\342\352\340 KOS27 v19.0 - \312\356\357\350\360\356\342\340\355\350\345 \350 \355\340\361\362\360\356\351\352\340 (3 \354\350\355.)");
+        snprintf(title, sizeof(title), "\323\361\362\340\355\356\342\352\340 KOS27 v20.1 - \312\356\357\350\360\356\342\340\355\350\345 \350 \355\340\361\362\360\356\351\352\340 (3 \354\350\355.)");
     else
-        snprintf(title, sizeof(title), "\323\361\362\340\355\356\342\352\340 KOS27 v19.0 - \307\340\342\345\360\370\345\355\356!");
+        snprintf(title, sizeof(title), "\323\361\362\340\355\356\342\352\340 KOS27 v20.1 - \307\340\342\345\360\370\345\355\356!");
     fill_hgrad(rx + 4, ry + 4, rw - 8, 26, C_NAVY, C_SKY);
     draw_text_bold(rx + 12, ry + 9, title, C_WHITE, 0);
 
@@ -936,7 +957,7 @@ static void setup98_render(void) {
 
     if (g_setup_step == 0) {
         draw_w98_icon16(cx, cy, W98_ICO_MONITOR, 3);
-        draw_text_bold(cx + 64, cy + 4,  "\304\356\341\360\356 \357\356\346\340\353\356\342\340\362\374 \342 \363\361\362\340\355\356\342\352\363 KOS27 v19.0!", C_NAVY, 0);
+        draw_text_bold(cx + 64, cy + 4,  "\304\356\341\360\356 \357\356\346\340\353\356\342\340\362\374 \342 \363\361\362\340\355\356\342\352\363 KOS27 v20.1!", C_NAVY, 0);
         draw_text(cx + 64, cy + 26, "\314\340\361\362\345\360 \355\340\361\362\360\356\350\362 \342\340\370\363 \361\350\361\362\345\354\363 \342 \352\353\340\361\361\350\367\345\361\352\356\354 \361\362\350\353\345 Windows 98.", C_INK, 0);
         draw_text(cx + 64, cy + 44, "\323\361\362\340\355\356\342\352\340 \342\352\353\376\367\340\345\362 9 \375\352\360\340\355\356\342 \342\356\357\360\356\361\356\342 \350 3-\354\350\355\363\362\355\363\376 \355\340\361\362\360\356\351\352\363.", C_MUTED, 0);
 
@@ -960,7 +981,7 @@ static void setup98_render(void) {
 
     } else if (g_setup_step == 1) {
         draw_w98_icon16(cx, cy, W98_ICO_LICENSE, 3);
-        draw_text_bold(cx + 64, cy + 6,  "\313\350\366\345\355\347\350\356\355\355\356\345 \361\356\343\353\340\370\345\355\350\345 KOS27 v19.0", C_NAVY, 0);
+        draw_text_bold(cx + 64, cy + 6,  "\313\350\366\345\355\347\350\356\355\355\356\345 \361\356\343\353\340\370\345\355\350\345 KOS27 v20.1", C_NAVY, 0);
         draw_text(cx + 64, cy + 28, "\302\355\350\354\340\362\345\353\374\355\356 \357\360\356\367\350\362\340\351\362\345 \363\361\353\356\342\350\377 \350 \357\356\344\362\342\345\360\344\350\362\345 \361\356\343\353\340\361\350\345.", C_MUTED, 0);
 
         draw_bevel_box(cx, cy + 64, cw, 198, C_WHITE, 1);
@@ -1261,7 +1282,7 @@ static void setup98_render(void) {
             if (hidx > 7) hidx = 7;
             snprintf(st_line, sizeof(st_line), "%s", SETUP_HW_STEPS[hidx]);
         } else {
-            snprintf(st_line, sizeof(st_line), "\307\340\342\345\360\370\345\355\350\345 \363\361\362\340\355\356\342\352\350 \350 \364\350\355\340\353\374\355\340\377 \356\357\362\350\354\350\347\340\366\350\377 KOS27 v19.0...");
+            snprintf(st_line, sizeof(st_line), "\307\340\342\345\360\370\345\355\350\345 \363\361\362\340\355\356\342\352\350 \350 \364\350\355\340\353\374\355\340\377 \356\357\362\350\354\350\347\340\366\350\377 KOS27 v20.1...");
         }
         pthread_mutex_lock(&g_s98_disk_mtx);
         if (g_s98_hdd_dev[0] && g_s98_hdd_prog[0]) {
@@ -1295,7 +1316,7 @@ static void setup98_render(void) {
             draw_text_bold(cx + 64, cy + 6,  "\323\361\362\340\355\356\342\352\340 \355\340 HDD \347\340\342\345\360\370\350\353\340\361\374 \361 \356\370\350\341\352\356\351!", C_RED, 0);
             draw_text(cx + 64, cy + 28, hdd_err[0] ? hdd_err : "\317\360\356\342\345\360\374\362\345 \344\350\361\352 \350 \357\356\342\362\356\360\350\362\345 \363\361\362\340\355\356\342\352\363 (USB \360\340\341\356\362\340\345\362).", C_BROWN, 0);
         } else {
-            draw_text_bold(cx + 64, cy + 6,  "\323\361\362\340\355\356\342\352\340 KOS27 v19.0 \363\361\357\345\370\355\356 \347\340\342\345\360\370\345\355\340!", C_GREEN, 0);
+            draw_text_bold(cx + 64, cy + 6,  "\323\361\362\340\355\356\342\352\340 KOS27 v20.1 \363\361\357\345\370\355\356 \347\340\342\345\360\370\345\355\340!", C_GREEN, 0);
             draw_text(cx + 64, cy + 28, "\302\361\345 \364\340\351\353\373 \361\352\356\357\350\360\356\342\340\355\373, 3D-\344\360\340\351\342\345\360\373 \350 \356\341\356\360\363\344\356\342\340\355\350\345 \355\340\361\362\360\356\345\355\373.", C_INK, 0);
         }
 
@@ -1305,7 +1326,7 @@ static void setup98_render(void) {
         snprintf(ln1, sizeof(ln1), "\317\356\353\374\347\356\342\340\362\345\353\374:  %.22s   |   \316\360\343\340\355\350\347\340\366\350\377: %.26s", g_username, g_setup_org);
         snprintf(ln2, sizeof(ln2), "\312\356\354\357\374\376\362\345\360:     %.22s   |   \322\350\357: %.32s", g_setup_pcname, SETUP_TYPE_NAMES[g_setup_type % 4]);
         snprintf(ln3, sizeof(ln3), "\320\345\343\350\356\355:        %.16s   |   \317\356\377\361: %.28s", SETUP_REGIONS[g_setup_region % 4], SETUP_TZ_LABELS[g_setup_tz % 6]);
-        snprintf(ln4, sizeof(ln4), "\335\352\360\340\355 / 3D:    %dx%d   |   %.44s", g_scr_w, g_scr_h, g_gpu_info);
+        { char gi[88]; gpu_info_copy(gi, sizeof(gi)); snprintf(ln4, sizeof(ln4), "\335\352\360\340\355 / 3D:    %dx%d   |   %.44s", g_scr_w, g_scr_h, gi); }
         snprintf(ln5, sizeof(ln5), "\307\342\363\352 / \316\341\356\350:   %s   |   %.24s",
                  g_disp_audio ? "HDMI" : "\315\356\363\362\341\363\352 PCH", WALLPAPER_NAMES[g_wallpaper % 6]);
         draw_text(cx + 14, cy + 108, ln1, C_INK, 0);

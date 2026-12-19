@@ -31,7 +31,7 @@ static void bt_refresh_list_locked(BtDev out[BT_MAX_DEVS], int* out_cnt, int* ou
     }
     /* Read connected MACs first */
     char conn_macs[12][24]; int cm_cnt = 0;
-    FILE* fc = popen("bluetoothctl devices Connected 2>/dev/null", "r");
+    FILE* fc = popen("bluetoothctl devices Connected 2>/dev/null", "re");
     if (fc) {
         char ln[160];
         while (fgets(ln, sizeof(ln), fc) && cm_cnt < 12) {
@@ -42,7 +42,7 @@ static void bt_refresh_list_locked(BtDev out[BT_MAX_DEVS], int* out_cnt, int* ou
         }
         pclose(fc);
     }
-    FILE* fp = popen("bluetoothctl devices 2>/dev/null", "r");
+    FILE* fp = popen("bluetoothctl devices 2>/dev/null", "re");
     if (fp) {
         char ln[192];
         while (fgets(ln, sizeof(ln), fp) && *out_cnt < BT_MAX_DEVS) {

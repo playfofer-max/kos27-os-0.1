@@ -62,15 +62,24 @@ static void av_save_vt_key(void) {
     pthread_mutex_lock(&g_av_mtx);
     snprintf(kbuf, sizeof(kbuf), "%.72s", g_av_vt_key);
     pthread_mutex_unlock(&g_av_mtx);
-    FILE* f = fopen(p, "w");
+    char tp[200]; snprintf(tp, sizeof(tp), "%.176s.tmp", p);
+    int fd = open(tp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    FILE* f = (fd >= 0) ? fdopen(fd, "w") : NULL;
+    if (!f && fd >= 0) { close(fd); unlink(tp); }
+    int ok = 0;
     if (f) {
-        fprintf(f, "%s\n", kbuf);
-        fflush(f); fdatasync(fileno(f)); fclose(f);
-        pthread_mutex_lock(&g_av_mtx);
-        strcpy(g_av_status, kbuf[0] ? "API-\352\353\376\367 VirusTotal \361\356\365\360\340\355\270\355 \342 C:\\\\vt_api_key.txt!" : "API-\352\353\376\367 \356\367\350\371\345\355 (\353\356\352\340\353\374\355\373\351 + \341\360\340\363\347\345\360\355\373\351 \360\345\346\350\354 VT).");
-        pthread_mutex_unlock(&g_av_mtx);
-        play_sound_async("ding");
+        int w_ok = (fprintf(f, "%s\n", kbuf) > 0);
+        int fl = fflush(f);
+        int sy = (w_ok && fl == 0) ? fdatasync(fileno(f)) : -1;
+        int cl = fclose(f);
+        if (w_ok && fl == 0 && sy == 0 && cl == 0 && rename(tp, p) == 0) ok = 1;
+        else unlink(tp);
     }
+    pthread_mutex_lock(&g_av_mtx);
+    if (ok) strcpy(g_av_status, kbuf[0] ? "API-\352\353\376\367 VirusTotal \361\356\365\360\340\355\270\355 \342 C:\\vt_api_key.txt!" : "API-\352\353\376\367 \356\367\350\371\345\355 (\353\356\352\340\353\374\355\373\351 + \341\360\340\363\347\345\360\355\373\351 \360\345\346\350\354 VT).");
+    else    strcpy(g_av_status, "\316\370\350\341\352\340 \361\356\365\360\340\355\345\355\350\377 vt_api_key.txt!");
+    pthread_mutex_unlock(&g_av_mtx);
+    play_sound_async(ok ? "ding" : "error");
     kos_request_redraw();
 }
 

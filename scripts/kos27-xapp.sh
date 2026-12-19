@@ -53,8 +53,38 @@ case "${KIND}" in
         if [ -e /dev/dri/card0 ] && ! grep -qw nomodeset /proc/cmdline 2>/dev/null; then
             GPU_FLAGS="--ignore-gpu-blocklist --enable-gpu-rasterization --enable-zero-copy --enable-features=VaapiVideoDecoder,VaapiIgnoreDriverChecks --renderer-process-limit=4"
         fi
-        mkdir -p /tmp/kos27_chrome_cache /var/lib/kos27/browser_profile
-        # Floating resizable window on the right so KOS27 desktop, Start menu & Taskbar stay usable!
+        mkdir -p /tmp/kos27_chrome_cache /var/lib/kos27/browser_profile /var/lib/kos27/drive_c/Zagruzki
+        # Security v20.0: Run Chromium as non-root `kosuser` with REAL sandbox (no --no-sandbox!)
+        if id -u kosuser >/dev/null 2>&1; then
+            chmod 666 /dev/dri/card* /dev/dri/renderD* 2>/dev/null || true
+            chmod 755 /var/lib/kos27 /var/lib/kos27/drive_c 2>/dev/null || true
+            chgrp kosuser /var/lib/kos27/drive_c/Zagruzki 2>/dev/null || true
+            chmod 2775 /var/lib/kos27/drive_c/Zagruzki 2>/dev/null || true
+            chown -R kosuser:kosuser /tmp/kos27_chrome_cache /var/lib/kos27/browser_profile 2>/dev/null || true
+            xhost +SI:localuser:kosuser >/dev/null 2>&1 || true
+            PS_ENV=""
+            [ "$(cat /tmp/kos27_audio_backend 2>/dev/null)" = "pulse" ] && PS_ENV="PULSE_SERVER=tcp:127.0.0.1"
+            exec su -s /bin/sh kosuser -c '
+                export DISPLAY="$1" LANG=ru_RU.UTF-8 LIBVA_DRIVER_NAME=i965 MESA_GLTHREAD=true
+                [ -n "$2" ] && export "$2"
+                shift 2
+                exec chromium "$@"
+            ' -- _ "${DISPLAY}" "${PS_ENV}" \
+                ${GPU_FLAGS} \
+                --no-first-run \
+                --no-default-browser-check \
+                --disable-background-networking \
+                --disable-sync \
+                --disable-infobars \
+                --disable-session-crashed-bubble \
+                --disk-cache-dir=/tmp/kos27_chrome_cache \
+                --disk-cache-size=134217728 \
+                --window-size="${BW},${BH}" \
+                --window-position="${BX},${BY}" \
+                --lang=ru \
+                --user-data-dir=/var/lib/kos27/browser_profile \
+                "${URL}" >/var/log/kos27-browser.log 2>&1
+        fi
         exec chromium \
             --no-sandbox \
             --disable-gpu-sandbox \
@@ -67,11 +97,29 @@ case "${KIND}" in
             --disable-session-crashed-bubble \
             --disk-cache-dir=/tmp/kos27_chrome_cache \
             --disk-cache-size=134217728 \
-            --window-size=${BW},${BH} \
-            --window-position=${BX},${BY} \
+            --window-size="${BW},${BH}" \
+            --window-position="${BX},${BY}" \
             --lang=ru \
             --user-data-dir=/var/lib/kos27/browser_profile \
             "${URL}" >/var/log/kos27-browser.log 2>&1
+        ;;
+    app)
+        # Safe launcher for user-installed apps from KOS27 Software Store (runs non-root under kosuser!)
+        APP_BIN="${ARG}"
+        printf '%s' "${APP_BIN}" | grep -Eq '^[a-zA-Z0-9._-]+$' || exit 1
+        command -v "${APP_BIN}" >/dev/null 2>&1 || exit 1
+        if id -u kosuser >/dev/null 2>&1; then
+            chmod 666 /dev/dri/card* /dev/dri/renderD* 2>/dev/null || true
+            xhost +SI:localuser:kosuser >/dev/null 2>&1 || true
+            PS_ENV=""
+            [ "$(cat /tmp/kos27_audio_backend 2>/dev/null)" = "pulse" ] && PS_ENV="PULSE_SERVER=tcp:127.0.0.1"
+            exec su -s /bin/sh kosuser -c '
+                export DISPLAY="$1" LANG=ru_RU.UTF-8 MESA_GLTHREAD=true
+                [ -n "$2" ] && export "$2"
+                exec "$3"
+            ' -- _ "${DISPLAY}" "${PS_ENV}" "${APP_BIN}" >/var/log/kos27-app.log 2>&1
+        fi
+        exec "${APP_BIN}" >/var/log/kos27-app.log 2>&1
         ;;
     3dtest)
         glxinfo -B > /var/log/kos27-3d.log 2>&1 || true

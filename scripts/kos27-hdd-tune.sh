@@ -1,5 +1,5 @@
 #!/bin/sh
-# KOS27 v19.0 Seagate Momentus Thin 500GB (ST500LT012-1DG142, AF 4K, 5400 RPM) Optimizer
+# KOS27 v20.1 Seagate Momentus Thin 500GB (ST500LT012-1DG142, AF 4K, 5400 RPM) Optimizer
 # Eliminates APM head-parking clicks/stutters, SATA LPM link drops, and 5400 RPM I/O stalls!
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 

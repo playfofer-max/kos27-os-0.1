@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# KOS27 v19.0 Disk Manager & Installer (used directly inside Windows 98 Setup Wizard!)
+# KOS27 v20.1 Disk Manager & Installer (used directly inside Windows 98 Setup Wizard!)
 # Usage:
 #   kos27-install-disk.sh list
 #   kos27-install-disk.sh format <target_disk>
@@ -238,7 +238,7 @@ if [ "${CMD}" = "install" ] && [ -n "${2:-}" ]; then
     MNT_EFI_OK=1
 
     /usr/local/bin/kos27-hdd-tune.sh >/dev/null 2>&1 || true
-    echo "PROG|30|Копирование файлов KOS27 v19.0 на жёсткий диск (AF 4K, ~2 мин.)..."
+    echo "PROG|30|Копирование файлов KOS27 v20.1 на жёсткий диск (AF 4K, ~2 мин.)..."
     rsync -aAX --exclude='/dev/*' --exclude='/proc/*' --exclude='/sys/*' --exclude='/tmp/*' \
           --exclude='/run/*' --exclude='/mnt/*' --exclude='/media/*' --exclude='/var/log/*' \
           --exclude='/boot/efi' --exclude='/boot/efi/*' --exclude='/lost+found' \
@@ -267,14 +267,14 @@ EOF
     INITRD=$(basename "$(ls "${IMNT}"/boot/initrd.img-* | sort -V | tail -n 1)")
     mkdir -p "${IMNT}/boot/grub"
     cat > "${IMNT}/boot/grub/grub.cfg" << EOF
-set timeout=2
+set timeout=1
 set default=0
 insmod part_msdos
 insmod ext2
 insmod fat
 insmod search_fs_uuid
 
-menuentry "KOS27 v19.0 (HP ProBook - Intel HD 5500 3D Graphics)" {
+menuentry "KOS27 v20.1 (HP ProBook - Intel HD 5500 3D Graphics)" {
     search --no-floppy --fs-uuid --set=root ${ROOT_UUID}
     if [ "\$grub_platform" = "efi" ]; then
         insmod efi_gop
@@ -283,11 +283,11 @@ menuentry "KOS27 v19.0 (HP ProBook - Intel HD 5500 3D Graphics)" {
     else
         set gfxpayload=text
     fi
-    linux /boot/${VMLINUZ} root=UUID=${ROOT_UUID} ro rootwait quiet loglevel=0 rd.udev.log_level=0 udev.log_priority=0 logo.nologo vt.global_cursor_default=0 consoleblank=0 systemd.show_status=false i915.modeset=1 i915.fastboot=1 i915.enable_psr=0 i915.enable_fbc=0 intel_pstate=active ahci.mobile_lpm_policy=1
+    linux /boot/${VMLINUZ} root=UUID=${ROOT_UUID} ro rootwait quiet loglevel=0 rd.udev.log_level=0 udev.log_priority=0 logo.nologo vt.global_cursor_default=0 consoleblank=0 systemd.show_status=false i915.modeset=1 i915.fastboot=1 i915.enable_psr=0 i915.enable_fbc=0 intel_pstate=active ahci.mobile_lpm_policy=1 nowatchdog
     initrd /boot/${INITRD}
 }
 
-menuentry "KOS27 v19.0 (External HDMI / VGA High-Res - Full HD / 2K / 4K)" {
+menuentry "KOS27 v20.1 (External HDMI / VGA High-Res - Full HD / 2K / 4K)" {
     search --no-floppy --fs-uuid --set=root ${ROOT_UUID}
     if [ "\$grub_platform" = "efi" ]; then
         insmod efi_gop
@@ -296,15 +296,15 @@ menuentry "KOS27 v19.0 (External HDMI / VGA High-Res - Full HD / 2K / 4K)" {
     else
         set gfxpayload=text
     fi
-    linux /boot/${VMLINUZ} root=UUID=${ROOT_UUID} ro rootwait quiet loglevel=0 rd.udev.log_level=0 udev.log_priority=0 logo.nologo vt.global_cursor_default=0 consoleblank=0 systemd.show_status=false video=eDP-1:d i915.modeset=1 i915.fastboot=1 i915.enable_psr=0 i915.enable_fbc=0 intel_pstate=active ahci.mobile_lpm_policy=1
+    linux /boot/${VMLINUZ} root=UUID=${ROOT_UUID} ro rootwait quiet loglevel=0 rd.udev.log_level=0 udev.log_priority=0 logo.nologo vt.global_cursor_default=0 consoleblank=0 systemd.show_status=false video=eDP-1:d i915.modeset=1 i915.fastboot=1 i915.enable_psr=0 i915.enable_fbc=0 intel_pstate=active ahci.mobile_lpm_policy=1 nowatchdog
     initrd /boot/${INITRD}
 }
 
-menuentry "KOS27 v19.0 (Safe Graphics / VESA-UEFI 2D)" {
+menuentry "KOS27 v20.1 (Safe Graphics / VESA-UEFI 2D)" {
     search --no-floppy --fs-uuid --set=root ${ROOT_UUID}
     insmod all_video
     set gfxpayload=1024x768x32,1024x768,auto
-    linux /boot/${VMLINUZ} root=UUID=${ROOT_UUID} ro rootwait nomodeset ahci.mobile_lpm_policy=1 libata.force=noncq quiet loglevel=0 logo.nologo vt.global_cursor_default=0 consoleblank=0 systemd.show_status=false
+    linux /boot/${VMLINUZ} root=UUID=${ROOT_UUID} ro rootwait nomodeset ahci.mobile_lpm_policy=1 nowatchdog libata.force=noncq quiet loglevel=0 logo.nologo vt.global_cursor_default=0 consoleblank=0 systemd.show_status=false
     initrd /boot/${INITRD}
 }
 EOF

@@ -140,12 +140,24 @@ static void* cam_capture_thread(void* arg) {
     close(fd); pthread_mutex_lock(&g_cam_mtx); g_cam_ok = 0; g_cam_running = 0; kos_request_redraw(); pthread_mutex_unlock(&g_cam_mtx); return NULL;
 }
 
-static void cam_start(void) { if (g_cam_running) return; g_cam_running = 1; g_cam_stop = 0; g_cam_visible = 1; strcpy(g_cam_status, "\307\340\357\363\361\352 \352\340\354\345\360\373..."); pthread_t th; if (pthread_create(&th, NULL, cam_capture_thread, NULL) == 0) pthread_detach(th); else g_cam_running = 0; }
+static void cam_start(void) {
+    pthread_mutex_lock(&g_cam_mtx);
+    if (g_cam_running) { pthread_mutex_unlock(&g_cam_mtx); return; }
+    g_cam_running = 1;
+    g_cam_stop = 0;
+    g_cam_visible = 1;
+    strcpy(g_cam_status, "\307\340\357\363\361\352 \352\340\354\345\360\373...");
+    pthread_mutex_unlock(&g_cam_mtx);
+    pthread_t th;
+    if (pthread_create(&th, NULL, cam_capture_thread, NULL) == 0) pthread_detach(th);
+    else { pthread_mutex_lock(&g_cam_mtx); g_cam_running = 0; pthread_mutex_unlock(&g_cam_mtx); }
+}
 static void cam_stop(void)  { g_cam_stop = 1; }
 
 /* Generic 24-bit BMP writer (used for both Webcam photos and Full-Screen Screenshots!) */
 static int write_rgb32_bmp(const char* full_path, const uint32_t* rgb, int w, int h) {
-    FILE* f = fopen(full_path, "wb"); if (!f) return 0;
+    int bfd = open(full_path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644); if (bfd < 0) return 0;
+    FILE* f = fdopen(bfd, "wb"); if (!f) { close(bfd); unlink(full_path); return 0; }
     uint32_t stride = ((uint32_t)w * 3u + 3u) & ~3u;
     uint32_t img_bytes = stride * (uint32_t)h, file_bytes = 54u + img_bytes;
     uint8_t hdr[54]; memset(hdr, 0, sizeof(hdr));

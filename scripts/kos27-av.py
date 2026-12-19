@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-KOS27 v19.0 USB Antivirus & VirusTotal API v3 Scanner
+KOS27 v20.1 USB Antivirus & VirusTotal API v3 Scanner
 Usage:
   kos27-av.py scan <dir> [api_key] [--mock-vt-json <file>]
   kos27-av.py quarantine <file_path>
@@ -144,7 +144,7 @@ def query_virustotal(sha256: str, api_key: str, mock_map=None):
         headers={
             "x-apikey": api_key,
             "Accept": "application/json",
-            "User-Agent": "KOS27-AV/19.0",
+            "User-Agent": "KOS27-AV/20.1",
         },
     )
     try:
@@ -216,7 +216,8 @@ def cmd_quarantine(path: str):
         sys.exit(1)
     os.makedirs(QUAR_DIR, exist_ok=True)
     base = os.path.basename(path)
-    dst = os.path.join(QUAR_DIR, f"{int(time.time())}_{base}.quar")
+    ts_ms = int(time.time() * 1000)
+    dst = os.path.join(QUAR_DIR, f"{ts_ms}_{os.getpid()}_{base}.quar")
     try:
         shutil.move(path, dst)
         os.chmod(dst, 0o000)

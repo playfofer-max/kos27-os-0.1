@@ -84,7 +84,7 @@ for node, pk in iter_mountable(data.get("blockdevices", [])):
         os.makedirs(target, exist_ok=True)
         mounted = False
         if fstype == "ntfs":
-            for cmd in (["ntfs-3g", "-o", "rw,utf8", dev, target], ["mount", "-t", "ntfs3", "-o", "ro", dev, target], ["ntfs-3g", "-o", "ro,utf8", dev, target], ["mount", "-o", "ro", dev, target]):
+            for cmd in (["ntfs-3g", "-o", "rw,utf8", dev, target], ["mount", "-t", "ntfs3", "-o", "ro,iocharset=utf8", dev, target], ["ntfs-3g", "-o", "ro,utf8", dev, target], ["mount", "-o", "ro", dev, target]):
                 if subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
                     mounted = True
                     break

@@ -129,6 +129,18 @@ static double xls_parse_func(XlsParser* ps, int fn_kind) {
     return (double)cnt;
 }
 
+static int xls_cp1251_ieq_prefix(const char* s, const char* upper_cp, size_t n) {
+    for (size_t i = 0; i < n; i++) {
+        uint8_t a = (uint8_t)s[i], b = (uint8_t)upper_cp[i];
+        if (!a) return 0;
+        if (a >= 'a' && a <= 'z') a = (uint8_t)(a - 32);
+        else if (a >= 0xE0) a = (uint8_t)(a - 32);
+        else if (a == 0xB8) a = 0xA8;
+        if (a != b) return 0;
+    }
+    return 1;
+}
+
 static double xls_parse_primary(XlsParser* ps) {
     while (*ps->p == ' ') ps->p++;
     if (ps->depth > 16) { ps->err = 1; return 0.0; }
@@ -144,16 +156,16 @@ static double xls_parse_primary(XlsParser* ps) {
         return v;
     }
     if (strncasecmp(ps->p, "SUM(", 4) == 0)     { ps->p += 3; return xls_parse_func(ps, 1); }
-    if (strncmp(ps->p, "\321\323\314\314(", 5) == 0)   { ps->p += 4; return xls_parse_func(ps, 1); }
+    if (xls_cp1251_ieq_prefix(ps->p, "\321\323\314\314(", 5))   { ps->p += 4; return xls_parse_func(ps, 1); }
     if (strncasecmp(ps->p, "AVERAGE(", 8) == 0) { ps->p += 7; return xls_parse_func(ps, 2); }
     if (strncasecmp(ps->p, "AVG(", 4) == 0)     { ps->p += 3; return xls_parse_func(ps, 2); }
-    if (strncmp(ps->p, "\321\320\307\315\300\327(", 7) == 0) { ps->p += 6; return xls_parse_func(ps, 2); }
+    if (xls_cp1251_ieq_prefix(ps->p, "\321\320\307\315\300\327(", 7)) { ps->p += 6; return xls_parse_func(ps, 2); }
     if (strncasecmp(ps->p, "MIN(", 4) == 0)     { ps->p += 3; return xls_parse_func(ps, 3); }
-    if (strncmp(ps->p, "\314\310\315(", 4) == 0)    { ps->p += 3; return xls_parse_func(ps, 3); }
+    if (xls_cp1251_ieq_prefix(ps->p, "\314\310\315(", 4))    { ps->p += 3; return xls_parse_func(ps, 3); }
     if (strncasecmp(ps->p, "MAX(", 4) == 0)     { ps->p += 3; return xls_parse_func(ps, 4); }
-    if (strncmp(ps->p, "\314\300\312\321(", 5) == 0)   { ps->p += 4; return xls_parse_func(ps, 4); }
+    if (xls_cp1251_ieq_prefix(ps->p, "\314\300\312\321(", 5))   { ps->p += 4; return xls_parse_func(ps, 4); }
     if (strncasecmp(ps->p, "COUNT(", 6) == 0)   { ps->p += 5; return xls_parse_func(ps, 5); }
-    if (strncmp(ps->p, "\321\327\305\322(", 5) == 0)   { ps->p += 4; return xls_parse_func(ps, 5); }
+    if (xls_cp1251_ieq_prefix(ps->p, "\321\327\305\322(", 5))   { ps->p += 4; return xls_parse_func(ps, 5); }
 
     int r, c;
     if (xls_parse_cell_ref(ps->p, &r, &c, &ps->p)) {
@@ -333,7 +345,11 @@ static int xls_save_file(void) {
     for (int r = 0; r <= last_r; r++) {
         for (int c = 0; c < XLS_COLS; c++) {
             if (c > 0 && fputc(';', f) == EOF) ok = 0;
-            if (g_xls.raw[r][c][0] && fputs(g_xls.raw[r][c], f) == EOF) ok = 0;
+            if (g_xls.raw[r][c][0]) {
+                char u8[160];
+                cp1251_to_utf8(g_xls.raw[r][c], u8, (int)sizeof(u8));
+                if (fputs(u8, f) == EOF) ok = 0;
+            }
         }
         if (fputc('\n', f) == EOF) ok = 0;
     }
@@ -411,9 +427,18 @@ static int xls_open_path(const char* full_path, const char* display_name) {
         for (int c = 0; c < XLS_COLS && p; c++) {
             char* sep = strchr(p, delim);
             if (sep) *sep = 0;
-            char cp_b[48];
-            utf8_to_cp1251(p, cp_b, sizeof(cp_b));
-            snprintf(g_xls.raw[r][c], 48, "%.46s", cp_b);
+            int looks_u8 = 0;
+            for (size_t k = 0; p[k] && p[k+1]; k++) {
+                unsigned char b0 = (unsigned char)p[k], b1 = (unsigned char)p[k+1];
+                if ((b0 == 0xD0 || b0 == 0xD1) && (b1 >= 0x80 && b1 <= 0xBF)) { looks_u8 = 1; break; }
+            }
+            if (looks_u8) {
+                char cp_b[48];
+                utf8_to_cp1251(p, cp_b, sizeof(cp_b));
+                snprintf(g_xls.raw[r][c], 48, "%.46s", cp_b);
+            } else {
+                snprintf(g_xls.raw[r][c], 48, "%.46s", p);
+            }
             p = sep ? (sep + 1) : NULL;
         }
         r++;

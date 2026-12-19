@@ -28,9 +28,16 @@ static void vpn_load_saved_link(void) {
 }
 
 static void vpn_save_link_to_c(const char* link) {
-    char p[160]; snprintf(p, sizeof(p), "%s/vpn.txt", KOS_DRIVE_C);
-    FILE* f = fopen(p, "w");
-    if (f) { fprintf(f, "%s\n", link); fflush(f); fdatasync(fileno(f)); fclose(f); }
+    char p[160], tp[180]; snprintf(p, sizeof(p), "%s/vpn.txt", KOS_DRIVE_C); snprintf(tp, sizeof(tp), "%s.tmp", p);
+    int fd = open(tp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    if (fd < 0) return;
+    FILE* f = fdopen(fd, "w");
+    if (!f) { close(fd); unlink(tp); return; }
+    int w_ok = (fprintf(f, "%s\n", link) > 0);
+    int fl = fflush(f);
+    int sy = (w_ok && fl == 0) ? fdatasync(fileno(f)) : -1;
+    int cl = fclose(f);
+    if (!w_ok || fl != 0 || sy != 0 || cl != 0 || rename(tp, p) != 0) unlink(tp);
 }
 
 typedef struct { char link[512]; unsigned gen; } VpnConnArgs;
@@ -91,7 +98,7 @@ static void* vpn_connect_thread(void* varg) {
 
     /* Query external IP if connected */
     if (is_conn) {
-        FILE* fp = popen("curl -s --max-time 6 https://api.ipify.org 2>/dev/null", "r");
+        FILE* fp = popen("curl -s --max-time 6 https://api.ipify.org 2>/dev/null", "re");
         char ipb[48] = {0};
         if (fp) { if (fgets(ipb, sizeof(ipb), fp)) { size_t il = strlen(ipb); while (il>0&&(ipb[il-1]=='\n'||ipb[il-1]=='\r')) ipb[--il]=0; } pclose(fp); }
         if (ipb[0]) {

@@ -1,5 +1,5 @@
 #!/bin/sh
-# KOS27 v19.0 X11 Desktop Session — Live KOS27 Desktop + Floating Windowed Chromium, 3D OpenGL, Steam, Wine, Java!
+# KOS27 v20.1 X11 Desktop Session — Live KOS27 Desktop + Floating Windowed Chromium, 3D OpenGL, Steam, Wine, Java!
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export HOME=/var/lib/kos27
 export LANG=ru_RU.UTF-8
@@ -88,7 +88,7 @@ cat > /var/lib/kos27/.config/openbox/rc.xml << 'EOF'
 </openbox_config>
 EOF
 
-/usr/local/bin/kos27-display.sh apply-xrandr >/dev/null 2>&1 || true
+[ -r /var/lib/kos27/display.conf ] && /usr/local/bin/kos27-display.sh apply-xrandr >/dev/null 2>&1 || true
 setxkbmap -layout us,ru -option grp:alt_shift_toggle 2>/dev/null || true
 xset s off -dpms 2>/dev/null || true
 xsetroot -cursor_name left_ptr -solid "#000000" 2>/dev/null || true
@@ -96,9 +96,9 @@ xsetroot -cursor_name left_ptr -solid "#000000" 2>/dev/null || true
 openbox --config-file /var/lib/kos27/.config/openbox/rc.xml >/dev/null 2>&1 &
 WM_PID=$!
 w=0
-while [ "$w" -lt 20 ]; do
+while [ "$w" -lt 35 ]; do
     xprop -root _NET_SUPPORTING_WM_CHECK >/dev/null 2>&1 && break
-    sleep 0.1
+    sleep 0.04
     w=$((w + 1))
 done
 
@@ -107,7 +107,9 @@ touch /tmp/kos27_x11_started 2>/dev/null || true
 SH_CRASH=0
 while true; do
     T0=$(date +%s 2>/dev/null || echo 0)
-    /usr/local/bin/kos27-shell --x11
+    SP_ARG=""
+    if [ -f /tmp/kos27_splash_shown ]; then SP_ARG="--no-splash"; rm -f /tmp/kos27_splash_shown; fi
+    /usr/local/bin/kos27-shell --x11 ${SP_ARG}
     RC=$?
     if [ "${RC}" -eq 42 ] || [ -f /tmp/kos27_power_exit ]; then
         break

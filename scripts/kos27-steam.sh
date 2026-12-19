@@ -6,7 +6,9 @@ unset PULSE_SERVER 2>/dev/null || true
 /usr/local/bin/kos27-xorg-prep.sh 2>/dev/null || true
 chmod 666 /dev/dri/card* /dev/dri/renderD* 2>/dev/null || true
 
-cat > /tmp/kos27_steam_session.sh << 'EOF'
+SESS=$(mktemp /tmp/kos27_steam_XXXXXX.sh)
+trap 'rm -f "${SESS}" 2>/dev/null || true' EXIT
+cat > "${SESS}" << 'EOF'
 #!/bin/sh
 setxkbmap -layout us,ru -option grp:alt_shift_toggle 2>/dev/null || true
 xsetroot -solid "#0e141b" 2>/dev/null || true
@@ -20,8 +22,8 @@ su - kosuser -c "DISPLAY=:0 ${PS_ENV}LANG=ru_RU.UTF-8 /usr/games/steam" >/var/lo
 
 kill "${WM_PID}" 2>/dev/null || true
 EOF
-chmod +x /tmp/kos27_steam_session.sh
+chmod +x "${SESS}"
 
-xinit /tmp/kos27_steam_session.sh -- :0 vt1 -nolisten tcp -keeptty >/dev/null 2>&1 || true
-rm -f /tmp/kos27_steam_session.sh
+xinit "${SESS}" -- :0 vt1 -nolisten tcp -keeptty >/dev/null 2>&1 || true
+rm -f "${SESS}"
 printf '\033[?25l\033[2J\033[H' >/dev/tty1 2>/dev/null || true

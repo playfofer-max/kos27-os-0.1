@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-KOS27 v19.0 Office Helper — Real Microsoft Excel (.xlsx) & PowerPoint (.pptx) Reader/Writer
+KOS27 v20.1 Office Helper — Real Microsoft Excel (.xlsx) & PowerPoint (.pptx) Reader/Writer
 Stdlib-only (zipfile + xml.etree.ElementTree), ZIP-bomb capped, atomic & exclusive creation.
 Usage:
   kos27-office.py xlsx-load <path.xlsx>
@@ -58,8 +58,23 @@ def atomic_zip_write(dst_path: str, entries: dict, exclusive: bool = False):
                 zf.writestr(name, data.encode("utf-8") if isinstance(data, str) else data)
         os.chmod(tmp_path, 0o644)
         if exclusive:
-            os.link(tmp_path, dst_abs)
-            os.unlink(tmp_path)
+            try:
+                os.link(tmp_path, dst_abs)
+                os.unlink(tmp_path)
+            except OSError as e:
+                if e.errno == getattr(os, "EEXIST", 17) or isinstance(e, FileExistsError):
+                    raise
+                ex_fd = os.open(dst_abs, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+                try:
+                    with os.fdopen(ex_fd, "wb") as dst_f, open(tmp_path, "rb") as src_f:
+                        dst_f.write(src_f.read())
+                except Exception:
+                    try:
+                        os.unlink(dst_abs)
+                    except OSError:
+                        pass
+                    raise
+                os.unlink(tmp_path)
         else:
             os.replace(tmp_path, dst_abs)
     except Exception:

@@ -10,11 +10,16 @@ case "${ROOT_DEV}" in
   *) exit 0 ;;
 esac
 
+GP_OK=1
 if command -v growpart >/dev/null 2>&1; then
-    ionice -c 3 nice -n 19 growpart "${DISK}" "${PART}" >/dev/null 2>&1 || true
+    ionice -c 3 nice -n 19 growpart "${DISK}" "${PART}" >/dev/null 2>&1
+    GP_RC=$?
+    if [ "${GP_RC}" -ne 0 ] && [ "${GP_RC}" -ne 1 ]; then
+        GP_OK=0
+    fi
 fi
 partprobe "${DISK}" >/dev/null 2>&1 || true
-if ionice -c 3 nice -n 19 resize2fs "${ROOT_DEV}" >/dev/null 2>&1; then
+if [ "${GP_OK}" -eq 1 ] && ionice -c 3 nice -n 19 resize2fs "${ROOT_DEV}" >/dev/null 2>&1; then
     mkdir -p /var/lib/kos27
     touch /var/lib/kos27/.disk_resized_ok 2>/dev/null || true
 fi

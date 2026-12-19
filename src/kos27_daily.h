@@ -115,7 +115,7 @@ static void* ext_drives_scan_thread(void* arg) {
     ExtDrive tmp[EXT_MAX_DRIVES];
     int cnt = 0;
     memset(tmp, 0, sizeof(tmp));
-    FILE* fp = popen("/usr/local/bin/kos27-disks.sh scan 2>/dev/null", "r");
+    FILE* fp = popen("/usr/local/bin/kos27-disks.sh scan 2>/dev/null", "re");
     if (fp) {
         char ln[256];
         while (fgets(ln, sizeof(ln), fp) && cnt < EXT_MAX_DRIVES) {
@@ -205,6 +205,7 @@ static void ext_drive_eject(int idx) {
 /* ---------------- 3. Real Trash (\312\356\360\347\350\355\340) ---------------- */
 #define TRASH_MAX 32
 static char g_trash_items[TRASH_MAX][128];
+static char g_trash_disp[TRASH_MAX][64];
 static int  g_trash_cnt = 0, g_trash_sel = 0;
 static char g_trash_status[80] = "\302\373\341\345\360\350\362\345 \364\340\351\353 \344\353\377 \342\356\361\361\362\340\355\356\342\353\345\355\350\377 \350\353\350 \356\367\350\361\362\352\350 \352\356\360\347\350\355\373.";
 
@@ -214,7 +215,9 @@ static void trash_refresh(void) {
     struct dirent* e;
     while ((e = readdir(d)) != NULL && g_trash_cnt < TRASH_MAX) {
         if (e->d_name[0] == '.') continue;
-        snprintf(g_trash_items[g_trash_cnt++], 128, "%.126s", e->d_name);
+        snprintf(g_trash_items[g_trash_cnt], 128, "%.126s", e->d_name);
+        utf8_to_cp1251(e->d_name, g_trash_disp[g_trash_cnt], 64);
+        g_trash_cnt++;
     }
     closedir(d);
     if (g_trash_sel >= g_trash_cnt) g_trash_sel = 0;
@@ -331,7 +334,7 @@ static void trash_restore_sel(void) {
     }
     if (ok) {
         const char* rbase = strrchr(dst, '/'); rbase = rbase ? (rbase + 1) : dst;
-        snprintf(g_trash_status, sizeof(g_trash_status), "\302\356\361\361\362\340\355\356\342\353\345\355\356 \342 C:\\%.40s", rbase);
+        char rcp[56]; utf8_to_cp1251(rbase, rcp, sizeof(rcp)); snprintf(g_trash_status, sizeof(g_trash_status), "\302\356\361\361\362\340\355\356\342\353\345\355\356 \342 C:\\%.40s", rcp);
         trash_refresh(); play_sound_async("ding");
     } else {
         strcpy(g_trash_status, "\316\370\350\341\352\340 \342\356\361\361\362\340\355\356\342\353\345\355\350\377 \364\340\351\353\340 (\350\354\377 \347\340\355\377\362\356 \350\353\350 \355\345\362 \357\360\340\342).");
@@ -358,7 +361,7 @@ static void trash_empty_all(void) {
 typedef struct { char name[52], full[256]; int is_video; } MediaTrack;
 static MediaTrack g_med_list[MED_MAX];
 static int   g_med_cnt = 0, g_med_sel = 0, g_med_playing = 0;
-static pid_t g_med_pid = -1;
+static _Atomic pid_t g_med_pid = -1;
 static char  g_med_status[88] = "\302\373\341\345\360\350\362\345 \354\363\347\373\352\363 (.mp3/.wav) \350\353\350 \342\350\344\345\356 (.mp4/.mkv) \350 \355\340\346\354\350\362\345 \253\310\343\360\340\362\374\273.";
 
 static int is_audio_ext(const char* fn) {
@@ -507,7 +510,7 @@ static void* inst_scan_thread(void* arg) {
     PhysDisk tmp[INST_MAX_DISKS];
     int cnt = 0;
     memset(tmp, 0, sizeof(tmp));
-    FILE* fp = popen("/usr/local/bin/kos27-install-disk.sh list 2>/dev/null", "r");
+    FILE* fp = popen("/usr/local/bin/kos27-install-disk.sh list 2>/dev/null", "re");
     if (fp) {
         char ln[256];
         while (fgets(ln, sizeof(ln), fp) && cnt < INST_MAX_DISKS) {
